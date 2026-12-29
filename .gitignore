@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.DS_Store
+data/
+output/dashboard_data_compact.json
+output/dashboard_data_small.json
