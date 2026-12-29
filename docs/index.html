@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>国家队三板宽基 · ETF 追踪系统</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='system-ui,sans-serif' font-size='14' font-weight='700' fill='%23fff'%3ENT%3C/text%3E%3C/svg%3E" />
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     
@@ -164,7 +165,7 @@
       color: var(--ink); transition: all .15s;
     }
     .chip:hover { border-color: var(--line); }
-    .chip.off { opacity: 0.36; }
+    .chip.off { opacity: 0.50; }
     .chip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
     .pill-tag {
       display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px;
@@ -813,9 +814,9 @@ function renderKPIs() {
     <div class="kpi-card">
       <div class="kpi-label"><span>累计收益 (${isMmf ? "含货基" : "纯股"})</span><span class="mono pos">+${cagr.toFixed(2)}%/年</span></div>
       <div class="kpi-val mono accent">+${tot.toFixed(1)}%</div>
-      <svg viewBox="0 0 100 28" style="width:100%;height:26px;overflow:visible;">
-        <path d="${toPath(ptsb)}" fill="none" stroke="var(--ink-3)" stroke-width="1.2" stroke-dasharray="2.5 2"/>
-        <path d="${toPath(pts1)}" fill="none" stroke="var(--c-main)" stroke-width="2" stroke-linecap="round"/>
+      <svg viewBox="0 0 100 28" preserveAspectRatio="none" style="width:100%;height:26px;overflow:visible;">
+        <path d="${toPath(ptsb)}" fill="none" stroke="var(--ink-3)" stroke-width="1.2" vector-effect="non-scaling-stroke" stroke-dasharray="2.5 2"/>
+        <path d="${toPath(pts1)}" fill="none" stroke="var(--c-main)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
       </svg>
     </div>
     <div class="kpi-card">
@@ -862,6 +863,7 @@ function renderLegendChips() {
       <span class="chip"><span class="chip-dot" style="background:var(--c-main)"></span>S1 均衡</span>
       <span class="chip"><span class="chip-dot" style="background:var(--c-star)"></span>S2 等权</span>
       <span class="chip"><span class="chip-dot" style="background:var(--c-cyb)"></span>S6 双创</span>
+      <span class="chip"><span class="chip-dot" style="background:var(--c-alt)"></span>沪深300</span>
       <span class="chip"><span class="chip-dot" style="background:var(--ink-3)"></span>三板持有</span>`;
   }
 }
@@ -945,11 +947,12 @@ function drawHero() {
     ctx.stroke(); ctx.restore();
   });
 
-  // X axis labels
+  // X axis labels (edge-aligned to prevent right-edge clipping)
   const xc = Math.min(6, n - 1);
-  ctx.fillStyle = muted; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  ctx.fillStyle = muted; ctx.textBaseline = "top";
   for (let k = 0; k <= xc; k++) {
     const idx = Math.round(k / xc * (n - 1));
+    ctx.textAlign = k === 0 ? "left" : (k === xc ? "right" : "center");
     ctx.fillText(dates[idx].slice(0, 7), xOf(idx), h - pad.b + 8);
   }
 
@@ -1058,9 +1061,10 @@ function renderSimulator() {
   ctx.save(); ctx.strokeStyle = c1; ctx.lineWidth = 2.4; ctx.lineJoin = "round";
   ctx.beginPath(); sim.nav.forEach((v, i) => i ? ctx.lineTo(xOf(i), yOf(v)) : ctx.moveTo(xOf(i), yOf(v))); ctx.stroke(); ctx.restore();
 
-  ctx.fillStyle = muted; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  ctx.fillStyle = muted; ctx.textBaseline = "top";
   for (let k = 0; k <= 4; k++) {
     const i = Math.round(k / 4 * (n - 1));
+    ctx.textAlign = k === 0 ? "left" : (k === 4 ? "right" : "center");
     ctx.fillText(sim.d[i].slice(0, 7), xOf(i), h - pad.b + 6);
   }
 
@@ -1141,8 +1145,13 @@ function drawHoldings() {
     fctx.save(); fctx.strokeStyle = lv === 15 ? posC : lineC;
     if (lv === 15) fctx.setLineDash([3, 3]);
     fctx.beginPath(); fctx.moveTo(fpad.l, y); fctx.lineTo(fw - fpad.r, y); fctx.stroke(); fctx.restore();
-    fctx.fillStyle = muted; fctx.textAlign = "right"; fctx.textBaseline = "middle";
-    fctx.fillText(lv + "%", fpad.l - 6, y);
+    if (lv === 15) {
+      fctx.fillStyle = posC; fctx.textAlign = "left"; fctx.textBaseline = "middle";
+      fctx.fillText("+15%", fw - fpad.r + 5, y);
+    } else {
+      fctx.fillStyle = muted; fctx.textAlign = "right"; fctx.textBaseline = "middle";
+      fctx.fillText(lv + "%", fpad.l - 6, y);
+    }
   }
   const bw = Math.max(2, fpw / n * 0.72), y0 = fy(0);
   for (let i = 0; i < n; i++) {
@@ -1153,9 +1162,10 @@ function drawHoldings() {
   }
   fctx.globalAlpha = 1;
 
-  fctx.fillStyle = muted; fctx.textAlign = "center"; fctx.textBaseline = "top";
+  fctx.fillStyle = muted; fctx.textBaseline = "top";
   for (let k = 0; k <= 5; k++) {
     const i = Math.round(k / 5 * (n - 1));
+    fctx.textAlign = k === 0 ? "left" : (k === 5 ? "right" : "center");
     fctx.fillText(d[i].slice(0, 7), fx(i), fh - fpad.b + 5);
   }
 
@@ -1430,7 +1440,7 @@ function renderPlanner() {
   const px = { "510300": DATA.live.p510300_close, "588080": DATA.live.p588080_close, "159915": DATA.live.p159915_close };
   const legs = getPlanLegs();
   const grid = $("step-grid");
-  grid.style.gridTemplateColumns = window.innerWidth <= 600 ? "1fr" : `repeat(${Math.min(nb, window.innerWidth <= 980 ? 2 : nb)}, minmax(0, 1fr))`;
+  grid.style.gridTemplateColumns = window.innerWidth <= 600 ? "1fr" : `repeat(auto-fit, minmax(225px, 1fr))`;
 
   const cards = [];
   for (let i = 1; i <= nb; i++) {
@@ -1440,9 +1450,9 @@ function renderPlanner() {
     const trig = i === 1 ? "信号确认次日开盘" : `满10日 或 回调 -4.5%`;
     const rows = legs.map(lg => {
       const amt = per * lg.w, sh = Math.floor(amt / (px[lg.c] * mult) / 100) * 100;
-      return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
-        <span style="display:inline-flex;align-items:center;gap:5px;"><span class="chip-dot" style="background:${lg.col}"></span><span class="mono">${lg.c}</span></span>
-        <span class="mono" style="font-weight:600;">¥${Math.round(amt).toLocaleString("zh-CN")} <span class="muted">(${sh.toLocaleString()}份)</span></span>
+      return `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;">
+        <span style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap;"><span class="chip-dot" style="background:${lg.col}"></span><span class="mono">${lg.c}</span></span>
+        <span class="mono" style="text-align:right;white-space:nowrap;"><strong style="font-weight:600;">¥${Math.round(amt).toLocaleString("zh-CN")}</strong> <span class="muted" style="font-size:11px;">${sh.toLocaleString()}份</span></span>
       </div>`;
     }).join("");
     cards.push(`
