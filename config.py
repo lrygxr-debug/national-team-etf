@@ -93,7 +93,7 @@ SSE_TRACKED_ETFS = {
         "board": "科创板",
         "huijin_weight_tier": 1,                # Official Huijin STAR50 flagship!
         "official_huijin_ratio_2025": 0.4195,   # 216.07亿份 (汇金投资22.92% + 汇金资管19.03%)
-        "signal_weight_modern": 0.7500,         # Re-weighted for 2024-2026 Dual-Innovation stabilization regime
+        "signal_weight_modern": 0.7500,         # [EMPIRICAL / 待确认] Manual uplift from 0.4195 for 2024-2026 Dual-Innov regime
     },
     "588000": {
         "name": "华夏科创50ETF",
@@ -139,7 +139,7 @@ SZSE_BENCHMARK_ETFS = {
         "board": "创业板",
         "huijin_weight_tier": 1,                # Official Huijin #1 ChiNext flagship!
         "official_huijin_ratio_2025": 0.5403,   # 170.20亿份 (汇金投资36.07% + 汇金资管17.96%)
-        "signal_weight_modern": 0.7500,         # Re-weighted for 2024-2026 Dual-Innovation stabilization regime
+        "signal_weight_modern": 0.7500,         # [EMPIRICAL / 待确认] Manual uplift from 0.5403 for 2024-2026 Dual-Innov regime
         "sse_flow_proxy": "588080",             # Quarterly flow corr = 0.923 (both E Fund Huijin Dual-Innov!)
     },
     "159952": {
@@ -150,7 +150,7 @@ SZSE_BENCHMARK_ETFS = {
         "board": "创业板",
         "huijin_weight_tier": 2,
         "official_huijin_ratio_2025": 0.1628,   # 11.51亿份
-        "signal_weight_modern": 0.4000,
+        "signal_weight_modern": 0.4000,         # [EMPIRICAL / 待确认] Manual uplift from 0.1628
         "sse_flow_proxy": "588080",
     },
     "159977": {
@@ -161,7 +161,7 @@ SZSE_BENCHMARK_ETFS = {
         "board": "创业板",
         "huijin_weight_tier": 2,
         "official_huijin_ratio_2025": 0.0894,   # 4.62亿份 (doubled in 2025H2)
-        "signal_weight_modern": 0.2500,
+        "signal_weight_modern": 0.2500,         # [EMPIRICAL / 待确认] Manual uplift from 0.0894
         "sse_flow_proxy": "588080",
     },
     "159949": {
@@ -188,6 +188,7 @@ HUIJIN_MAIN_ETFS = CORE_MAIN_SSE_ETFS + ["159919", "159845"]
 HUIJIN_STAR_ETFS = ["588080"]
 HUIJIN_CHINEXT_ETFS = ["159915", "159952", "159977"]
 ALL_BOARD_HUIJIN_ETFS = HUIJIN_MAIN_ETFS + HUIJIN_STAR_ETFS + HUIJIN_CHINEXT_ETFS
+POST_EXPANSION_HUIJIN_ETFS = [c for c in ALL_BOARD_HUIJIN_ETFS if c not in CORE_MAIN_SSE_ETFS]
 
 # Active breadth channels before vs after Huijin's 2023-10-23 stabilization expansion into SZSE & Dual-Innovation
 BREADTH_CHANNELS_PRE = CORE_MAIN_SSE_ETFS  # 7 channels
@@ -196,8 +197,10 @@ BREADTH_CHANNELS_POST = CORE_MAIN_SSE_ETFS + ["159919", "588080", "159915", "159
 # Publicly announced regime date when Central Huijin expanded into full ETF stabilization & Dual-Innovation
 HUIJIN_DUAL_INNOV_START_DATE = "2023-10-23"
 
-# Core Three-Board Balanced Allocation Weights (matches current A-share & National Team 3-board stabilization structure)
+# Core Three-Board Balanced Allocation Weights ([EMPIRICAL] 60/20/20 balanced vs 33/33/33 equal vs 50/50 Dual-Innov)
 THREE_BOARD_CORE_WEIGHTS = {"510300": 0.60, "588080": 0.20, "159915": 0.20}
+# Pre-STAR50 (before 2020-11-16) proportional renormalization of THREE_BOARD_CORE_WEIGHTS: 0.60/(0.60+0.20)=0.75, 0.20/0.80=0.25
+PRE_STAR_COMPOSITE_WEIGHTS = {"510300": 0.75, "159915": 0.25}
 THREE_BOARD_EQUAL_WEIGHTS = {"510300": 1.0 / 3.0, "588080": 1.0 / 3.0, "159915": 1.0 / 3.0}
 DUAL_INNOV_ONLY_WEIGHTS = {"588080": 0.50, "159915": 0.50}
 
@@ -228,3 +231,123 @@ HUIJIN_ANNOUNCEMENTS = [
 ETF_COMMISSION_RATE = 0.0001   # 万1佣金 (0.01%)
 ETF_SLIPPAGE_RATE = 0.0003     # 0.03% 冲击/滑点成本
 RISK_FREE_RATE = 0.02          # 2.0% 年化无风险利率 (货币基金/国债逆回购)
+
+# --- Trading Calendar, Units & Regulatory Disclosure Constants ---
+A_SHARE_TRADING_DAYS_PER_YEAR = 243.0  # SSE/SZSE historical average (~242-244 trading days/yr)
+# TODO(user-decision): backtester.py currently compounds idle cash on 252 trading days (US convention)
+# while annualizing CAGR/Vol on 243 A-share days (~0.07%/yr difference). Preserved for zero-drift refactor.
+MMF_COMPOUNDING_DAYS = 252.0
+WAN_TO_YI = 10_000.0           # Unit conversion: 万份 -> 亿份
+YUAN_TO_YI = 1e8               # Unit conversion: 元 -> 亿元
+CHINA_UTC_OFFSET_HOURS = 8     # Asia/Shanghai (UTC+8)
+
+# CSRC《公开募集证券投资基金信息披露管理办法》第14条: quarterly reports disclosed within 15 workdays (~21 calendar days)
+QUARTERLY_REPORT_LAG_DAYS = 21
+
+# Verified exchange listing / effective valid-price start dates
+ETF_EFFECTIVE_START_DATES = {
+    "512100": "2016-11-04",
+    "588000": "2020-11-16",
+    "588080": "2020-11-16",
+}
+VOLUME_FILTERED_SZSE_ETFS = ("159952", "159949", "159977", "159845")
+Q4_FLOW_ANCHOR_DATE = "2026-09-30"
+DUAL_WEIGHT_BASELINE_DATE = "2025-12-31"
+
+# --- Data Fetching / HTTP Client Settings ---
+DEFAULT_FETCH_START_DATE = "2015-01-01"
+DEFAULT_FETCH_END_DATE = "2026-12-31"
+HTTP_TIMEOUT_YAHOO_SEC = 20
+HTTP_TIMEOUT_EASTMONEY_SEC = 15
+HTTP_TIMEOUT_SSE_SEC = 12
+HTTP_TIMEOUT_SZSE_SEC = 10
+SSE_MAX_RETRIES = 4
+SSE_RETRY_BACKOFF_SEC = 0.4
+SSE_CHECKPOINT_INTERVAL = 250
+SSE_DEFAULT_WORKERS = 12
+EM_NAV_PAGE_SIZE = 50
+
+# --- Data Cleaning, Split Guards & Causal Proxy Parameters ---
+# [EMPIRICAL] Tolerances for aligning split-adjusted Yahoo prices to quarterly unadjusted unit NAV
+NAV_RATIO_TRIGGER_TOL = 0.20
+NAV_RATIO_SNAP_TOL = 0.15
+
+# Verified exchange share consolidation events (date -> pre-event NAV adjustment factor)
+SPLIT_510500_DATE, SPLIT_510500_PRE_FACTOR = "2015-04-14", 0.320
+SPLIT_512100_DATE, SPLIT_512100_PRE_FACTOR = "2022-09-02", 0.3655
+SPLIT_510310_DATE = "2024-09-20"
+SPLIT_510310_PRE_DATES = ("2024-09-18", "2024-09-19")
+SPLIT_510310_PRE_FACTOR, SPLIT_510310_DAY_FACTOR = 0.5, 2.0
+
+# [EMPIRICAL] STAR50 IPO window artifact filter & 1-day SSE exchange feed glitch ("snapback") filter
+STAR_IPO_WINDOW_END_DATE = "2020-12-01"
+STAR_IPO_SHARE_RATIO_HIGH = 1.35
+STAR_IPO_SHARE_RATIO_LOW = 0.72
+SNAPBACK_RATIO_HIGH = 1.8
+SNAPBACK_RATIO_LOW = 0.55
+SNAPBACK_REVERT_TOL = 0.15
+
+# [EMPIRICAL] Causal SZSE proxy daily share-return clip and secondary CSI1000 drift damping
+SZSE_PROXY_DAILY_RET_CLIP = (-0.15, 0.25)
+SZSE_159845_DRIFT_EXPONENT = 0.55  # [EMPIRICAL / 待验证] Power-law damping for 159845 vs 512100
+
+# --- Signal & Indicator Windows ---
+ROLLING_FLOW_WINDOWS = (5, 10, 20, 40, 60, 120)  # 1w, 2w, 1m, 2m, 3m, 6m trading-day windows
+BREADTH_FLOW_THRESHOLD_YI = 1.0  # [EMPIRICAL] Min 20d net flow (亿元) to count as active buying/selling
+ZSCORE_WINDOW_DAYS = 250         # ~1 trading year trailing window
+ZSCORE_MIN_PERIODS = 60          # ~1 trading quarter minimum observations
+
+# --- Three-Board National Team Holdings State-Space Estimator Parameters ---
+# [EMPIRICAL / IN-SAMPLE CALIBRATED — 待验证]: Hand-calibrated to align daily estimated holdings with the
+# 8 official Huijin checkpoints (2023-12 to 2026-12). Used ONLY for holdings visualization/reporting;
+# trading signals use weighted AUM & daily flow directly without depending on these coefficients.
+HOLDINGS_MODEL_PARAMS = {
+    "init_main_yi": 200.0,
+    "pre_surge_flow_pct": 0.010,
+    "pre_surge_capture": 0.40,
+    "pre_normal_capture": 0.10,
+    "pre_main_floor_yi": 150.0,
+    "pre_main_cap_aum_frac": 0.35,
+    "pre_main_cap_yi": 850.0,
+    "dual_init_aum_frac": 0.08,
+    "post_floor_step_date": "2024-06-01",
+    "post_main_capture": 1.08,
+    "post_main_floor_yi_early": 250.0,
+    "post_main_floor_frac_early": 0.20,
+    "post_main_floor_yi_late": 350.0,
+    "post_main_floor_frac_late": 0.48,
+    "post_main_cap_frac": 0.98,
+    "post_star_capture": 0.90,
+    "post_star_floor_frac_late": 0.22,
+    "post_star_cap_frac": 0.88,
+    "post_chinext_capture": 0.90,
+    "post_chinext_floor_frac_late": 0.25,
+    "post_chinext_cap_frac": 0.85,
+}
+
+# --- Backtest Engine & Research Pipeline Defaults ---
+DEFAULT_BACKTEST_START_DATE = "2015-04-01"
+DEFAULT_BACKTEST_END_DATE = "2026-12-28"
+STAR_ERA_START_DATE = "2021-01-04"
+MODERN_ERA_START_DATE = "2023-10-01"
+
+DEFAULT_INITIAL_CAPITAL = 1_000_000.0
+MIN_BACKTEST_DAYS = 20
+MIN_TRANCHE_ALLOC_YUAN = 100.0
+MIN_ORDER_ALLOC_YUAN = 10.0
+SHARES_ZERO_EPS = 1e-9
+FULL_SELL_FRAC_EPS = 0.999
+NO_LOSS_CAP_RATIO = 99.0        # Display cap for profit_factor / payoff_ratio when 0 losing waves
+MISSING_FLOW_SENTINEL = -999.0
+UNSET_DAY_INDEX = -999
+DCA_MONTHLY_AMOUNT_YUAN = 10_000.0
+MIN_ANNUALIZE_YEARS = 0.1
+
+# Research sensitivity & ablation schedules
+SENSITIVITY_FLOW40_GRID = (0.10, 0.12, 0.15, 0.18, 0.22)
+SENSITIVITY_DD_GRID = (-0.10, -0.12, -0.14, -0.18)
+FLOW20_TO_FLOW40_RATIO = 0.67   # Matches S1 default ratio 0.10 / 0.15 = 0.667
+BATCH_ABLATION_SCHEDULE = ((1, 1), (2, 10), (3, 10), (4, 10), (5, 8))
+WEEKLY_DOWNSAMPLE_STEP = 5      # ~1 trading week per point for dashboard canvas rendering
+MB_CHART_DOWNSAMPLE_STEP = 12   # ~2.5 weeks per point for multi-board 6y chart
+

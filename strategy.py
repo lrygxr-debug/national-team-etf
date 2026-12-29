@@ -8,11 +8,12 @@ All signals computed on day t use strictly causal data available by close of day
 - All orders execute strictly at day t+1 Open with zero look-ahead bias.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import pandas as pd
 
 from config import (
     DUAL_INNOV_ONLY_WEIGHTS,
+    RISK_FREE_RATE,
     THREE_BOARD_CORE_WEIGHTS,
     THREE_BOARD_EQUAL_WEIGHTS,
 )
@@ -26,35 +27,43 @@ class StrategyConfig:
     description: str
 
     # --- Three-Board National Team "Bought a Lot" Entry Prerequisite ---
+    # [EMPIRICAL — 20-cell sensitivity grid validated on flow_40d_pct_thresh x min_dd_250d]
     flow_20d_pct_thresh: float = 0.10       # 20d re-weighted Three-Board inflow >= 10%
     flow_40d_pct_thresh: float = 0.15       # OR 40d re-weighted Three-Board inflow >= 15%
     min_flow_20d_yi: float = 0.0            # Require recent 20d flow non-negative
     min_flow_40d_yi: float = 0.0            # Require 40d cumulative flow non-negative (avoids post-sell bounce)
-    min_breadth_buy_frac: float = 0.55      # >= 55% of active Three-Board Huijin channels buying (>=4/7 pre, >=6/11 post)
+    min_breadth_buy_frac: float = 0.55      # [EMPIRICAL] >= 55% of active Three-Board channels buying (>=4/7 pre, >=6/11 post)
     min_dd_250d: float = -0.12              # Three-Board Composite Index at least 12% below 250-day high
     require_below_ma120: bool = False
 
     # --- Optional Right-Side Stabilization Confirmation ---
     require_stabilization: bool = False
-    stabilize_window: int = 45
+    stabilize_window: int = 45              # [EMPIRICAL] Lookback window (~2 trading months) for right-side confirmation
     stabilize_ma: str = "comp_ma20"
 
     # --- Staggered Batch Buying ("分批跟着买入") ---
+    # [EMPIRICAL — num_batches validated via 1-5 batch ablation]
     num_batches: int = 4                    # Split capital into N equal tranches (4 x 25%)
-    batch_interval_days: int = 10           # Trading days between scheduled batches
-    dip_accelerate_pct: float = -0.045      # Deploy next batch early if Three-Board Composite dips -4.5%
+    batch_interval_days: int = 10           # [EMPIRICAL] Trading days (~2 weeks) between scheduled batches
+    dip_accelerate_pct: float = -0.045      # [EMPIRICAL] Deploy next batch early if Three-Board Composite dips -4.5%
     require_nt_not_selling_for_batch: bool = True
+    # [EMPIRICAL / 待确认 — 非规模无关绝对值!]: -30亿 was ~6% of Core7 AUM in 2015 vs ~0.3% in 2026;
+    # preserved here for zero-drift refactor and flagged for user confirmation to replace with % of AUM.
+    flow_pause_10d_yi: float = -30.0        # Pause staggered buying if 10d flow < -30亿 RMB
+    flow_pause_20d_pct: float = -0.02       # AND 20d flow < -2% of AUM
 
     # --- Exit / Take-Profit / Risk Control Rules ---
-    nt_sell_flow_20d_pct: float = -0.08     # Exit when 20d Three-Board outflow <= -8%
-    nt_sell_min_breadth_frac: float = 0.55  # Synchronized outflow across >= 55% of active channels
+    nt_sell_flow_20d_pct: float = -0.08     # [EMPIRICAL] Exit when 20d Three-Board outflow <= -8%
+    nt_sell_min_breadth_frac: float = 0.55  # [EMPIRICAL] Synchronized outflow across >= 55% of active channels
     use_nt_sell_exit: bool = True
 
-    partial_tp_pct: float | None = 0.25     # Volatility-scaled for Three-Board (+25% sell half)
+    partial_tp_pct: float | None = 0.25     # [EMPIRICAL] Volatility-scaled for Three-Board (+25% partial take-profit)
+    partial_tp_sell_frac: float = 0.50      # [EMPIRICAL] Fraction of position sold when partial_tp_pct is reached
     full_tp_pct: float | None = None
-    trailing_stop_trigger: float | None = 0.20
-    trailing_stop_dd: float | None = -0.12  # Volatility-scaled (-12% pullback from peak after +20%)
+    trailing_stop_trigger: float | None = 0.20  # [EMPIRICAL] Activate trailing stop once wave peak >= +20%
+    trailing_stop_dd: float | None = -0.12      # [EMPIRICAL] Exit on -12% pullback from peak after trigger
     hard_stop_loss: float | None = None
+    hard_stop_min_batches: int = 2          # [EMPIRICAL] Require >= 2 deployed batches before hard_stop_loss activates
     max_hold_days: int | None = None
 
     # --- Portfolio / Execution Settings ---
@@ -63,8 +72,39 @@ class StrategyConfig:
     target_weights: dict[str, float] = field(default_factory=lambda: dict(THREE_BOARD_CORE_WEIGHTS))
     basket_etfs: list[str] = field(default_factory=lambda: ["510300", "510050", "510500", "512100", "588080", "159915"])
     basket_top_k: int = 3
-    idle_cash_annual_rate: float = 0.02     # 2% annual yield on idle cash (511880 / reverse repo)
-    cooldown_days: int = 20
+    idle_cash_annual_rate: float = RISK_FREE_RATE  # Linked to config.RISK_FREE_RATE (2.0% MMF / reverse repo)
+    cooldown_days: int = 20                 # [EMPIRICAL] ~1 trading month cooldown after full exit
+
+    def __post_init__(self) -> None:
+        """Validate parameter domains to prevent silent misconfiguration."""
+        if self.num_batches < 1:
+            raise ValueError(f"num_batches must be >= 1, got {self.num_batches}")
+        if self.batch_interval_days < 1:
+            raise ValueError(f"batch_interval_days must be >= 1, got {self.batch_interval_days}")
+        if not (0.0 <= self.min_breadth_buy_frac <= 1.0):
+            raise ValueError(f"min_breadth_buy_frac must be in [0, 1], got {self.min_breadth_buy_frac}")
+        if not (0.0 <= self.nt_sell_min_breadth_frac <= 1.0):
+            raise ValueError(f"nt_sell_min_breadth_frac must be in [0, 1], got {self.nt_sell_min_breadth_frac}")
+        if self.min_dd_250d > 0.0:
+            raise ValueError(f"min_dd_250d must be <= 0, got {self.min_dd_250d}")
+        if self.dip_accelerate_pct > 0.0:
+            raise ValueError(f"dip_accelerate_pct must be <= 0, got {self.dip_accelerate_pct}")
+        if not (0.0 < self.partial_tp_sell_frac <= 1.0):
+            raise ValueError(f"partial_tp_sell_frac must be in (0, 1], got {self.partial_tp_sell_frac}")
+        if self.hard_stop_min_batches < 1:
+            raise ValueError(f"hard_stop_min_batches must be >= 1, got {self.hard_stop_min_batches}")
+        if self.trailing_stop_dd is not None and self.trailing_stop_dd >= 0.0:
+            raise ValueError(f"trailing_stop_dd must be < 0, got {self.trailing_stop_dd}")
+        if self.hard_stop_loss is not None and self.hard_stop_loss >= 0.0:
+            raise ValueError(f"hard_stop_loss must be < 0, got {self.hard_stop_loss}")
+        if self.cooldown_days < 0:
+            raise ValueError(f"cooldown_days must be >= 0, got {self.cooldown_days}")
+        if self.basket_top_k < 1:
+            raise ValueError(f"basket_top_k must be >= 1, got {self.basket_top_k}")
+        if self.idle_cash_annual_rate < 0.0:
+            raise ValueError(f"idle_cash_annual_rate must be >= 0, got {self.idle_cash_annual_rate}")
+        if self.trade_mode not in ("weighted", "single", "basket"):
+            raise ValueError(f"trade_mode must be 'weighted', 'single', or 'basket', got {self.trade_mode!r}")
 
 
 def compute_regime_signals(tracker_df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
@@ -98,176 +138,75 @@ def compute_regime_signals(tracker_df: pd.DataFrame, cfg: StrategyConfig) -> pd.
     ).fillna(False)
     df["nt_sell_trigger"] = nt_sell
 
-    df["nt_flow_pause"] = ((df["flow_10d_yi"] < -30.0) & (df["flow_20d_pct"] < -0.02)).fillna(False)
+    df["nt_flow_pause"] = (
+        (df["flow_10d_yi"] < cfg.flow_pause_10d_yi) & (df["flow_20d_pct"] < cfg.flow_pause_20d_pct)
+    ).fillna(False)
     return df
 
 
 def get_default_strategies() -> list[StrategyConfig]:
-    """Return the complete Three-Board (主板+科创板+创业板) National Team strategy suite."""
+    """Return the complete Three-Board (主板+科创板+创业板) National Team strategy suite.
+
+    S2-S7 derive from `base_s1` via `dataclasses.replace` so shared baseline thresholds are defined once.
+    """
+    base_s1 = StrategyConfig(
+        name="S1_核心推荐_三板均衡左侧分批",
+        description="三板国家队重权信号(主板+科创588080+创业159915等)低位确认后，分4批买入60%主板300+20%科创50+20%创业板(科创上市前75/25)，波动率适配+25%止盈半仓与-12%移动止盈",
+        target_weights=dict(THREE_BOARD_CORE_WEIGHTS),
+    )
     return [
-        StrategyConfig(
-            name="S1_核心推荐_三板均衡左侧分批",
-            description="三板国家队重权信号(主板+科创588080+创业159915等)低位确认后，分4批买入60%主板300+20%科创50+20%创业板(科创上市前75/25)，波动率适配+25%止盈半仓与-12%移动止盈",
-            flow_20d_pct_thresh=0.10,
-            flow_40d_pct_thresh=0.15,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
-            require_stabilization=False,
-            num_batches=4,
-            batch_interval_days=10,
-            dip_accelerate_pct=-0.045,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
-            partial_tp_pct=0.25,
-            trailing_stop_trigger=0.20,
-            trailing_stop_dd=-0.12,
-            hard_stop_loss=None,
-            trade_mode="weighted",
-            target_weights=dict(THREE_BOARD_CORE_WEIGHTS),
-        ),
-        StrategyConfig(
+        base_s1,
+        replace(
+            base_s1,
             name="S2_三板等权高弹性版(33/33/33)",
             description="同S1三板国家队信号，但提高双创配置比重至66.7%(沪深300/科创50/创业板各1/3等权)，充分吃满双创反转弹性",
-            flow_20d_pct_thresh=0.10,
-            flow_40d_pct_thresh=0.15,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
-            require_stabilization=False,
-            num_batches=4,
-            batch_interval_days=10,
-            dip_accelerate_pct=-0.045,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
-            partial_tp_pct=0.25,
-            trailing_stop_trigger=0.20,
-            trailing_stop_dd=-0.12,
-            hard_stop_loss=None,
-            trade_mode="weighted",
             target_weights=dict(THREE_BOARD_EQUAL_WEIGHTS),
         ),
-        StrategyConfig(
+        replace(
+            base_s1,
             name="S3_三板重手稳健版(门槛18%)",
             description="提高三板国家队净流入确认门槛(40日>=18%或20日>=12%)，只打国家队最重手托底的系统性底部波段，仓位更轻、防守更稳",
             flow_20d_pct_thresh=0.12,
             flow_40d_pct_thresh=0.18,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
-            require_stabilization=False,
-            num_batches=4,
-            batch_interval_days=10,
-            dip_accelerate_pct=-0.045,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
-            partial_tp_pct=0.25,
-            trailing_stop_trigger=0.20,
-            trailing_stop_dd=-0.12,
-            hard_stop_loss=None,
-            trade_mode="weighted",
             target_weights=dict(THREE_BOARD_CORE_WEIGHTS),
         ),
-        StrategyConfig(
+        replace(
+            base_s1,
             name="S4_三板纯跟买跟卖(无主观止盈)",
             description="完全摒弃技术面止盈止损：三板国家队大买后分4批买60/20/20三板组合，只在国家队全市场同步大额减持时跟着清仓",
-            flow_20d_pct_thresh=0.10,
-            flow_40d_pct_thresh=0.15,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
-            require_stabilization=False,
-            num_batches=4,
-            batch_interval_days=10,
-            dip_accelerate_pct=-0.045,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
             partial_tp_pct=None,
             full_tp_pct=None,
             trailing_stop_trigger=None,
             trailing_stop_dd=None,
-            hard_stop_loss=None,
-            trade_mode="weighted",
             target_weights=dict(THREE_BOARD_CORE_WEIGHTS),
         ),
-        StrategyConfig(
+        replace(
+            base_s1,
             name="S5_全市场三板强流轮动版",
             description="动态将分批资金买入当轮国家队净流入比例最强的Top-3全市场宽基ETF（候选池含主板300/50/500/1000 + 科创50 588080 + 创业板 159915）",
-            flow_20d_pct_thresh=0.10,
-            flow_40d_pct_thresh=0.15,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
-            require_stabilization=False,
-            num_batches=4,
-            batch_interval_days=10,
-            dip_accelerate_pct=-0.045,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
-            partial_tp_pct=0.25,
-            trailing_stop_trigger=0.20,
-            trailing_stop_dd=-0.12,
-            hard_stop_loss=None,
             trade_mode="basket",
-            basket_etfs=["510300", "510050", "510500", "512100", "588080", "159915"],
+            basket_etfs=list(base_s1.basket_etfs),
             basket_top_k=3,
         ),
-        StrategyConfig(
+        replace(
+            base_s1,
             name="S6_双创纯进攻版(科创50+创业板)",
             description="三板国家队重权信号发令，但将100%仓位集中打入双创宽基(50%易方达科创50 + 50%易方达创业板)，检验双创高弹性的收益与回撤上限",
-            flow_20d_pct_thresh=0.10,
-            flow_40d_pct_thresh=0.15,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
-            require_stabilization=False,
-            num_batches=4,
-            batch_interval_days=10,
-            dip_accelerate_pct=-0.045,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
-            partial_tp_pct=0.25,
-            trailing_stop_trigger=0.20,
-            trailing_stop_dd=-0.12,
-            hard_stop_loss=None,
-            trade_mode="weighted",
             target_weights=dict(DUAL_INNOV_ONLY_WEIGHTS),
         ),
-        StrategyConfig(
+        replace(
+            base_s1,
             name="S7_三板右侧企稳+硬止损对照版",
             description="对照组：等三板综合指数站上MA20企稳才建仓，并叠加-12%机械硬止损（验证为何高波动三板左侧护盘策略不宜设窄硬止损）",
-            flow_20d_pct_thresh=0.10,
-            flow_40d_pct_thresh=0.15,
-            min_flow_20d_yi=0.0,
-            min_flow_40d_yi=0.0,
-            min_breadth_buy_frac=0.55,
-            min_dd_250d=-0.12,
             require_stabilization=True,
             stabilize_window=45,
             stabilize_ma="comp_ma20",
-            num_batches=4,
             batch_interval_days=8,
             dip_accelerate_pct=-0.04,
-            use_nt_sell_exit=True,
-            nt_sell_flow_20d_pct=-0.08,
-            nt_sell_min_breadth_frac=0.55,
             partial_tp_pct=0.20,
             trailing_stop_trigger=0.15,
             trailing_stop_dd=-0.09,
             hard_stop_loss=-0.12,
-            trade_mode="weighted",
             target_weights=dict(THREE_BOARD_CORE_WEIGHTS),
         ),
     ]

@@ -7,7 +7,23 @@ import numpy as np
 import pandas as pd
 
 from backtester import compute_monthly_dca_benchmark, run_backtest
-from config import OUTPUT_DIR
+from config import (
+    A_SHARE_TRADING_DAYS_PER_YEAR,
+    BATCH_ABLATION_SCHEDULE,
+    DEFAULT_BACKTEST_END_DATE,
+    DEFAULT_BACKTEST_START_DATE,
+    DUAL_INNOV_ONLY_WEIGHTS,
+    FLOW20_TO_FLOW40_RATIO,
+    MB_CHART_DOWNSAMPLE_STEP,
+    MODERN_ERA_START_DATE,
+    OUTPUT_DIR,
+    Q4_FLOW_ANCHOR_DATE,
+    RISK_FREE_RATE,
+    SENSITIVITY_DD_GRID,
+    SENSITIVITY_FLOW40_GRID,
+    STAR_ERA_START_DATE,
+    WEEKLY_DOWNSAMPLE_STEP,
+)
 from national_team_tracker import (
     build_multi_board_snapshot,
     build_national_team_dataset,
@@ -25,16 +41,18 @@ def run_sensitivity_grid(
 ) -> pd.DataFrame:
     """Test parameter robustness across 20 combinations of Three-Board flow threshold & composite drawdown filter."""
     rows = []
-    for f40 in [0.10, 0.12, 0.15, 0.18, 0.22]:
-        for dd in [-0.10, -0.12, -0.14, -0.18]:
+    for f40 in SENSITIVITY_FLOW40_GRID:
+        for dd in SENSITIVITY_DD_GRID:
             cfg = replace(
                 base_cfg,
                 name=f"f40={int(f40*100)}%_dd={int(dd*100)}%",
-                flow_20d_pct_thresh=round(f40 * 0.67, 3),
+                flow_20d_pct_thresh=round(f40 * FLOW20_TO_FLOW40_RATIO, 3),
                 flow_40d_pct_thresh=f40,
                 min_dd_250d=dd,
             )
-            res = run_backtest(tracker_df, per_etf, cfg, start_date="2015-04-01", end_date="2026-12-28")
+            res = run_backtest(
+                tracker_df, per_etf, cfg, start_date=DEFAULT_BACKTEST_START_DATE, end_date=DEFAULT_BACKTEST_END_DATE
+            )
             m = res.metrics
             m0 = res.metrics_zero_cash
             rows.append({
@@ -57,18 +75,18 @@ def run_batch_comparison(
     tracker_df: pd.DataFrame,
     per_etf: dict[str, pd.DataFrame],
     base_cfg: StrategyConfig,
-    start_date: str = "2015-04-01",
+    start_date: str = DEFAULT_BACKTEST_START_DATE,
 ) -> pd.DataFrame:
     """Directly compare 1-shot all-in vs 2/3/4/5 staggered batches on identical Three-Board signals."""
     rows = []
-    for n_b, interval in [(1, 1), (2, 10), (3, 10), (4, 10), (5, 8)]:
+    for n_b, interval in BATCH_ABLATION_SCHEDULE:
         cfg = replace(
             base_cfg,
             name=f"{n_b}批建仓",
             num_batches=n_b,
             batch_interval_days=interval,
         )
-        res = run_backtest(tracker_df, per_etf, cfg, start_date=start_date, end_date="2026-12-28")
+        res = run_backtest(tracker_df, per_etf, cfg, start_date=start_date, end_date=DEFAULT_BACKTEST_END_DATE)
         m = res.metrics
         m0 = res.metrics_zero_cash
         rows.append({
@@ -93,7 +111,7 @@ def run_multi_board_targets(
     s1_cfg: StrategyConfig,
     s2_cfg: StrategyConfig,
     s6_cfg: StrategyConfig,
-) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+) -> tuple[pd.DataFrame, pd.DataFrame, dict, dict]:
     """Compare all 3 boards' flagship ETFs and combined Three-Board portfolios under the unified Three-Board signal."""
     targets = [
         ("主板-沪深300(510300)", replace(s1_cfg, trade_mode="single", target_etf="510300"), "510300"),
@@ -112,12 +130,15 @@ def run_multi_board_targets(
 
     out_tables = {}
     mb_series = {}
+    sim6_series = {}
+    w_star_dual = DUAL_INNOV_ONLY_WEIGHTS["588080"]
+    w_cyb_dual = DUAL_INNOV_ONLY_WEIGHTS["159915"]
 
-    for tag, start_dt in [("6y", "2021-01-04"), ("3y", "2023-10-01")]:
+    for tag, start_dt in [("6y", STAR_ERA_START_DATE), ("3y", MODERN_ERA_START_DATE)]:
         rows = []
         eq_map = {}
         for label, cfg, bm_code in targets:
-            res = run_backtest(tracker_df, per_etf, cfg, start_date=start_dt, end_date="2026-12-28")
+            res = run_backtest(tracker_df, per_etf, cfg, start_date=start_dt, end_date=DEFAULT_BACKTEST_END_DATE)
             m, m0 = res.metrics, res.metrics_zero_cash
             if bm_code == "comp":
                 own_ret = m["bm_total_return_pct"]
@@ -125,14 +146,21 @@ def run_multi_board_targets(
             elif bm_code == "dual":
                 e1 = per_etf["588080"].set_index("date")["adj_close"]
                 e2 = per_etf["159915"].set_index("date")["adj_close"]
-                sub_d = tracker_df[(tracker_df["date"] >= start_dt) & (tracker_df["date"] <= "2026-12-28")]["date"]
-                d_ret = 0.5 * e1.reindex(sub_d).pct_change().fillna(0) + 0.5 * e2.reindex(sub_d).pct_change().fillna(0)
+                sub_d = tracker_df[
+                    (tracker_df["date"] >= start_dt) & (tracker_df["date"] <= DEFAULT_BACKTEST_END_DATE)
+                ]["date"]
+                d_ret = (
+                    w_star_dual * e1.reindex(sub_d).pct_change().fillna(0)
+                    + w_cyb_dual * e2.reindex(sub_d).pct_change().fillna(0)
+                )
                 d_nav = (1.0 + d_ret).cumprod()
                 own_ret = round((d_nav.iloc[-1] - 1.0) * 100, 1)
                 own_mdd = round((d_nav / d_nav.cummax() - 1.0).min() * 100, 1)
             else:
                 ep = per_etf[bm_code]
-                esub = ep[(ep["date"] >= start_dt) & (ep["date"] <= "2026-12-28")].dropna(subset=["adj_close"])
+                esub = ep[
+                    (ep["date"] >= start_dt) & (ep["date"] <= DEFAULT_BACKTEST_END_DATE)
+                ].dropna(subset=["adj_close"])
                 own_ret = round((esub["adj_close"].iloc[-1] / esub["adj_close"].iloc[0] - 1.0) * 100, 1)
                 own_mdd = round(((esub["adj_close"] / esub["adj_close"].cummax()) - 1.0).min() * 100, 1)
 
@@ -162,7 +190,8 @@ def run_multi_board_targets(
         if tag == "6y":
             base_df = eq_map["★ S1三板均衡(60/20/20)"]
             n = len(base_df)
-            keep = [i for i in range(n) if i == 0 or i == n - 1 or i % 12 == 0]
+            keep = [i for i in range(n) if i == 0 or i == n - 1 or i % MB_CHART_DOWNSAMPLE_STEP == 0]
+            main_bm = per_etf["510300"].set_index("date")["adj_close"].reindex(base_df["date"]).ffill().values
             star_bm = per_etf["588080"].set_index("date")["adj_close"].reindex(base_df["date"]).ffill().values
             cyb_bm = per_etf["159915"].set_index("date")["adj_close"].reindex(base_df["date"]).ffill().values
             mb_series = {
@@ -177,8 +206,18 @@ def run_multi_board_targets(
                 "bm_star": [round(float(star_bm[i] / star_bm[0]), 3) for i in keep],
                 "bm_cyb": [round(float(cyb_bm[i] / cyb_bm[0]), 3) for i in keep],
             }
+            keep_sim = [i for i in range(n) if i == 0 or i == n - 1 or i % WEEKLY_DOWNSAMPLE_STEP == 0]
+            sim6_series = {
+                "d": [base_df["date"].iloc[i] for i in keep_sim],
+                "main": [round(float(eq_map["主板-沪深300(510300)"]["nav"].iloc[i]), 4) for i in keep_sim],
+                "star": [round(float(eq_map["科创板-易方达科创50(588080)"]["nav"].iloc[i]), 4) for i in keep_sim],
+                "cyb": [round(float(eq_map["创业板-易方达创业板(159915)"]["nav"].iloc[i]), 4) for i in keep_sim],
+                "bm_main": [round(float(main_bm[i] / main_bm[0]), 4) for i in keep_sim],
+                "bm_star": [round(float(star_bm[i] / star_bm[0]), 4) for i in keep_sim],
+                "bm_cyb": [round(float(cyb_bm[i] / cyb_bm[0]), 4) for i in keep_sim],
+            }
 
-    return out_tables["6y"], out_tables["3y"], mb_series
+    return out_tables["6y"], out_tables["3y"], mb_series, sim6_series
 
 
 def main():
@@ -200,7 +239,9 @@ def main():
     summary_full = []
     full_results = {}
     for cfg in strategies:
-        res = run_backtest(tracker_df, per_etf, cfg, start_date="2015-04-01", end_date="2026-12-28")
+        res = run_backtest(
+            tracker_df, per_etf, cfg, start_date=DEFAULT_BACKTEST_START_DATE, end_date=DEFAULT_BACKTEST_END_DATE
+        )
         full_results[cfg.name] = res
         m = res.metrics
         m0 = res.metrics_zero_cash
@@ -223,10 +264,11 @@ def main():
 
     bm_ref = full_results[s1_cfg.name].metrics
     bm_eq = full_results[s1_cfg.name].equity_df
-    bm_comp_vol = bm_eq["benchmark_nav"].pct_change().dropna().std() * np.sqrt(243) * 100
-    bm_comp_sh = round((bm_ref["bm_cagr_pct"] - 2.0) / bm_comp_vol, 2) if bm_comp_vol > 0 else 0.0
-    bm300_vol = bm_eq["bm_510300_nav"].pct_change().dropna().std() * np.sqrt(243) * 100
-    bm300_sh = round((bm_ref["bm300_cagr_pct"] - 2.0) / bm300_vol, 2) if bm300_vol > 0 else 0.0
+    rf_pct = RISK_FREE_RATE * 100.0
+    bm_comp_vol = bm_eq["benchmark_nav"].pct_change().dropna().std() * np.sqrt(A_SHARE_TRADING_DAYS_PER_YEAR) * 100
+    bm_comp_sh = round((bm_ref["bm_cagr_pct"] - rf_pct) / bm_comp_vol, 2) if bm_comp_vol > 0 else 0.0
+    bm300_vol = bm_eq["bm_510300_nav"].pct_change().dropna().std() * np.sqrt(A_SHARE_TRADING_DAYS_PER_YEAR) * 100
+    bm300_sh = round((bm_ref["bm300_cagr_pct"] - rf_pct) / bm300_vol, 2) if bm300_vol > 0 else 0.0
 
     summary_full.append({
         "策略名称": "基准A_三板综合指数(60/20/20)买入持有",
@@ -263,8 +305,12 @@ def main():
     summary_full_df = pd.DataFrame(summary_full)
     print(summary_full_df.to_string(index=False))
 
-    dca_comp = compute_monthly_dca_benchmark(tracker_df, "2015-04-01", "2026-12-28", price_col="comp_idx")
-    dca_300 = compute_monthly_dca_benchmark(tracker_df, "2015-04-01", "2026-12-28", price_col="p510300_adj_open")
+    dca_comp = compute_monthly_dca_benchmark(
+        tracker_df, DEFAULT_BACKTEST_START_DATE, DEFAULT_BACKTEST_END_DATE, price_col="comp_idx"
+    )
+    dca_300 = compute_monthly_dca_benchmark(
+        tracker_df, DEFAULT_BACKTEST_START_DATE, DEFAULT_BACKTEST_END_DATE, price_col="p510300_adj_open"
+    )
     print(f"\n[对比基准] 三板综合指数每月定投 ({dca_comp['months']}期): 累计={dca_comp['total_return_on_cost_pct']:+.2f}%, 约年化={dca_comp['approx_cagr_pct']:+.2f}%")
     print(f"[对比基准] 沪深300每月定投 ({dca_300['months']}期): 累计={dca_300['total_return_on_cost_pct']:+.2f}%, 约年化={dca_300['approx_cagr_pct']:+.2f}%")
 
@@ -275,7 +321,9 @@ def main():
     summary_modern = []
     modern_results = {}
     for cfg in strategies:
-        res = run_backtest(tracker_df, per_etf, cfg, start_date="2023-10-01", end_date="2026-12-28")
+        res = run_backtest(
+            tracker_df, per_etf, cfg, start_date=MODERN_ERA_START_DATE, end_date=DEFAULT_BACKTEST_END_DATE
+        )
         modern_results[cfg.name] = res
         m = res.metrics
         m0 = res.metrics_zero_cash
@@ -325,9 +373,18 @@ def main():
     s6_res = full_results[s6_cfg.name]
     s7_res = full_results[s7_cfg.name]
 
-    star_res_6y = run_backtest(tracker_df, per_etf, replace(s1_cfg, trade_mode="single", target_etf="588080"), "2021-01-04", "2026-12-28")
-    cyb_res_12y = run_backtest(tracker_df, per_etf, replace(s1_cfg, trade_mode="single", target_etf="159915"), "2015-04-01", "2026-12-28")
-    main_res_12y = run_backtest(tracker_df, per_etf, replace(s1_cfg, trade_mode="single", target_etf="510300"), "2015-04-01", "2026-12-28")
+    star_res_6y = run_backtest(
+        tracker_df, per_etf, replace(s1_cfg, trade_mode="single", target_etf="588080"),
+        STAR_ERA_START_DATE, DEFAULT_BACKTEST_END_DATE,
+    )
+    cyb_res_12y = run_backtest(
+        tracker_df, per_etf, replace(s1_cfg, trade_mode="single", target_etf="159915"),
+        DEFAULT_BACKTEST_START_DATE, DEFAULT_BACKTEST_END_DATE,
+    )
+    main_res_12y = run_backtest(
+        tracker_df, per_etf, replace(s1_cfg, trade_mode="single", target_etf="510300"),
+        DEFAULT_BACKTEST_START_DATE, DEFAULT_BACKTEST_END_DATE,
+    )
 
     print("\n=== 逐笔波段审计: S1_核心推荐_三板均衡左侧分批 (60/20/20, 2015-2026) ===")
     print(s1_res.waves_df.to_string(index=False))
@@ -340,8 +397,8 @@ def main():
     print("\n" + "=" * 106)
     print("4. 分批建仓消融实验 (基于 S1_核心推荐_三板均衡，含双创，2015-2026)")
     print("=" * 106)
-    batch_df = run_batch_comparison(tracker_df, per_etf, s1_cfg, start_date="2015-04-01")
-    batch_6y_df = run_batch_comparison(tracker_df, per_etf, s1_cfg, start_date="2021-01-04")
+    batch_df = run_batch_comparison(tracker_df, per_etf, s1_cfg, start_date=DEFAULT_BACKTEST_START_DATE)
+    batch_6y_df = run_batch_comparison(tracker_df, per_etf, s1_cfg, start_date=STAR_ERA_START_DATE)
     print(batch_df.to_string(index=False))
     print("\n[科创板上市以来 2021-2026 分批消融]")
     print(batch_6y_df.to_string(index=False))
@@ -364,7 +421,7 @@ def main():
     print("\n" + "=" * 106)
     print("6. 三板横向大PK (在全新三板重权国家队信号下的单标的与组合表现)")
     print("=" * 106)
-    mb6_df, mb3_df, mb_series = run_multi_board_targets(tracker_df, per_etf, s1_cfg, s2_cfg, s6_cfg)
+    mb6_df, mb3_df, mb_series, sim6_series = run_multi_board_targets(tracker_df, per_etf, s1_cfg, s2_cfg, s6_cfg)
     print("[2021-2026 全6年]")
     print(mb6_df.to_string(index=False))
     print("\n[2023-2026 汇金平准3.25年]")
@@ -404,14 +461,14 @@ def main():
     eq_merged.to_csv(OUTPUT_DIR / "daily_equity_curves.csv", index=False)
 
     # Downsampled weekly series (~570 points) for fast, crisp HTML Canvas rendering
-    weekly = eq_merged.iloc[::5].copy()
+    weekly = eq_merged.iloc[::WEEKLY_DOWNSAMPLE_STEP].copy()
     if weekly["date"].iloc[-1] != eq_merged["date"].iloc[-1]:
         weekly = pd.concat([weekly, eq_merged.iloc[[-1]]], ignore_index=True)
 
     latest = tracker_df.iloc[-1]
     sig_s1 = compute_regime_signals(tracker_df, s1_cfg).iloc[-1]
     s1_open = s1_res.waves_df.iloc[-1]
-    i_q3 = tracker_df[tracker_df["date"] <= "2026-09-30"].index[-1]
+    i_q3 = tracker_df[tracker_df["date"] <= Q4_FLOW_ANCHOR_DATE].index[-1]
     q4_nt_m = float(latest["est_nt_main_yi"] - tracker_df["est_nt_main_yi"].iloc[i_q3])
     q4_nt_s = float(latest["est_nt_star_yi"] - tracker_df["est_nt_star_yi"].iloc[i_q3])
     q4_nt_c = float(latest["est_nt_chinext_yi"] - tracker_df["est_nt_chinext_yi"].iloc[i_q3])
@@ -522,6 +579,7 @@ def main():
             "f40p": [round(float(x) * 100, 1) if pd.notna(x) else 0.0 for x in weekly["flow_40d_pct"].tolist()],
             "cidx": [round(float(x), 3) for x in weekly["comp_idx"].tolist()],
         },
+        "sim6": sim6_series,
     }
     with open(OUTPUT_DIR / "dashboard_data.json", "w", encoding="utf-8") as f:
         json.dump(dashboard_payload, f, ensure_ascii=False, separators=(",", ":"))

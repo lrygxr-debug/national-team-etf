@@ -14,7 +14,26 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from config import ETF_COMMISSION_RATE, ETF_SLIPPAGE_RATE, RISK_FREE_RATE
+from config import (
+    A_SHARE_TRADING_DAYS_PER_YEAR,
+    DCA_MONTHLY_AMOUNT_YUAN,
+    DEFAULT_BACKTEST_END_DATE,
+    DEFAULT_BACKTEST_START_DATE,
+    DEFAULT_INITIAL_CAPITAL,
+    ETF_COMMISSION_RATE,
+    ETF_SLIPPAGE_RATE,
+    FULL_SELL_FRAC_EPS,
+    MIN_ANNUALIZE_YEARS,
+    MIN_BACKTEST_DAYS,
+    MIN_ORDER_ALLOC_YUAN,
+    MIN_TRANCHE_ALLOC_YUAN,
+    MISSING_FLOW_SENTINEL,
+    MMF_COMPOUNDING_DAYS,
+    NO_LOSS_CAP_RATIO,
+    RISK_FREE_RATE,
+    SHARES_ZERO_EPS,
+    UNSET_DAY_INDEX,
+)
 from strategy import StrategyConfig, compute_regime_signals
 
 
@@ -46,7 +65,7 @@ def _select_basket_etfs(
         sig_idx = max(0, date_idx - 1)
         f20_pct = edf["flow_20d_pct"].iloc[sig_idx] if "flow_20d_pct" in edf.columns else 0.0
         if pd.isna(f20_pct):
-            f20_pct = -999.0
+            f20_pct = MISSING_FLOW_SENTINEL
         scored.append((code, float(f20_pct)))
     if not scored:
         return {"510300": 1.0}
@@ -83,28 +102,28 @@ def run_backtest(
     tracker_df: pd.DataFrame,
     per_etf: dict[str, pd.DataFrame],
     cfg: StrategyConfig,
-    start_date: str = "2015-04-01",
-    end_date: str = "2026-12-28",
-    initial_capital: float = 1_000_000.0,
+    start_date: str = DEFAULT_BACKTEST_START_DATE,
+    end_date: str = DEFAULT_BACKTEST_END_DATE,
+    initial_capital: float = DEFAULT_INITIAL_CAPITAL,
     idle_cash_rate_override: float | None = None,
 ) -> BacktestResult:
     """Run a strict T+1 Open portfolio simulation for StrategyConfig."""
     sig_df = compute_regime_signals(tracker_df, cfg)
     mask = (sig_df["date"] >= start_date) & (sig_df["date"] <= end_date)
     indices = np.where(mask.values)[0]
-    if len(indices) < 20:
+    if len(indices) < MIN_BACKTEST_DAYS:
         raise ValueError("Not enough trading days in selected date range.")
 
     cost_rate = ETF_COMMISSION_RATE + ETF_SLIPPAGE_RATE
     cash_rate = cfg.idle_cash_annual_rate if idle_cash_rate_override is None else idle_cash_rate_override
-    daily_cash_factor = (1.0 + cash_rate) ** (1.0 / 252.0)
+    daily_cash_factor = (1.0 + cash_rate) ** (1.0 / MMF_COMPOUNDING_DAYS)
 
     cash = initial_capital
     holdings: dict[str, float] = {}
     wave_active = False
     wave_id = 0
     wave_batches_done = 0
-    wave_last_batch_day = -999
+    wave_last_batch_day = UNSET_DAY_INDEX
     wave_last_batch_ref = 0.0
     wave_target_weights: dict[str, float] = {"510300": 1.0}
     wave_start_date = None
@@ -114,7 +133,7 @@ def run_backtest(
     wave_partial_tp_done = False
     wave_hold_days = 0
     wave_batch_budget = 0.0
-    last_exit_day = -999
+    last_exit_day = UNSET_DAY_INDEX
 
     trades = []
     waves = []
@@ -146,12 +165,12 @@ def run_backtest(
     def _buy_tranche(idx: int, budget: float, weight_map: dict[str, float], reason: str) -> float:
         nonlocal cash, wave_invested_cost
         alloc = min(budget, cash)
-        if alloc <= 100.0:
+        if alloc <= MIN_TRANCHE_ALLOC_YUAN:
             return 0.0
         total_spent = 0.0
         for code, w in weight_map.items():
             per_alloc = alloc * w
-            if per_alloc <= 10.0:
+            if per_alloc <= MIN_ORDER_ALLOC_YUAN:
                 continue
             px = float(per_etf[code]["adj_open"].iloc[idx])
             if np.isnan(px) or px <= 0:
@@ -188,7 +207,7 @@ def run_backtest(
                 px = float(per_etf[code]["adj_close"].iloc[idx])
             proceeds = sell_sh * px * (1.0 - cost_rate)
             holdings[code] = sh - sell_sh
-            if holdings[code] < 1e-9:
+            if holdings[code] < SHARES_ZERO_EPS:
                 del holdings[code]
             cash += proceeds
             total_proceeds += proceeds
@@ -196,7 +215,7 @@ def run_backtest(
             trades.append({
                 "wave_id": wave_id,
                 "date": dates[idx],
-                "action": "SELL" if frac >= 0.999 else "PARTIAL_SELL",
+                "action": "SELL" if frac >= FULL_SELL_FRAC_EPS else "PARTIAL_SELL",
                 "code": code,
                 "weight_pct": 0.0,
                 "price": round(px, 4),
@@ -241,7 +260,7 @@ def run_backtest(
                 and (wave_ret - wave_peak_ret) <= cfg.trailing_stop_dd
             ):
                 exit_reason = f"移动止盈(峰值+{wave_peak_ret*100:.1f}%回落)"
-            elif cfg.hard_stop_loss is not None and wave_ret <= cfg.hard_stop_loss and wave_batches_done >= 2:
+            elif cfg.hard_stop_loss is not None and wave_ret <= cfg.hard_stop_loss and wave_batches_done >= cfg.hard_stop_min_batches:
                 exit_reason = f"风控止损({cfg.hard_stop_loss*100:.0f}%)"
             elif cfg.max_hold_days is not None and wave_hold_days >= cfg.max_hold_days:
                 exit_reason = f"到期退出({cfg.max_hold_days}日)"
@@ -272,7 +291,11 @@ def run_backtest(
                     and not wave_partial_tp_done
                     and wave_ret >= cfg.partial_tp_pct
                 ):
-                    _sell_fraction(idx, 0.5, f"分批止盈50%(+{cfg.partial_tp_pct*100:.0f}%)")
+                    _sell_fraction(
+                        idx,
+                        cfg.partial_tp_sell_frac,
+                        f"分批止盈{cfg.partial_tp_sell_frac*100:.0f}%(+{cfg.partial_tp_pct*100:.0f}%)",
+                    )
                     wave_partial_tp_done = True
 
                 if wave_batches_done < cfg.num_batches and not wave_partial_tp_done:
@@ -396,23 +419,23 @@ def run_backtest(
 def _compute_metrics(eq_df: pd.DataFrame, waves_df: pd.DataFrame, cash_rate: float) -> dict:
     """Compute standard institutional performance metrics."""
     n_days = len(eq_df)
-    years = n_days / 243.0
+    years = n_days / A_SHARE_TRADING_DAYS_PER_YEAR
     total_ret = eq_df["nav"].iloc[-1] - 1.0
-    cagr = (eq_df["nav"].iloc[-1] ** (1.0 / max(years, 0.1))) - 1.0
+    cagr = (eq_df["nav"].iloc[-1] ** (1.0 / max(years, MIN_ANNUALIZE_YEARS))) - 1.0
 
     bm_total_ret = eq_df["benchmark_nav"].iloc[-1] - 1.0
-    bm_cagr = (eq_df["benchmark_nav"].iloc[-1] ** (1.0 / max(years, 0.1))) - 1.0
+    bm_cagr = (eq_df["benchmark_nav"].iloc[-1] ** (1.0 / max(years, MIN_ANNUALIZE_YEARS))) - 1.0
     bm300_total_ret = eq_df["bm_510300_nav"].iloc[-1] - 1.0
-    bm300_cagr = (eq_df["bm_510300_nav"].iloc[-1] ** (1.0 / max(years, 0.1))) - 1.0
+    bm300_cagr = (eq_df["bm_510300_nav"].iloc[-1] ** (1.0 / max(years, MIN_ANNUALIZE_YEARS))) - 1.0
 
     daily_ret = eq_df["nav"].pct_change().dropna()
-    ann_vol = daily_ret.std() * np.sqrt(243)
-    sharpe = (cagr - RISK_FREE_RATE) / ann_vol if ann_vol > 1e-9 else 0.0
+    ann_vol = daily_ret.std() * np.sqrt(A_SHARE_TRADING_DAYS_PER_YEAR)
+    sharpe = (cagr - RISK_FREE_RATE) / ann_vol if ann_vol > SHARES_ZERO_EPS else 0.0
 
     max_dd = eq_df["drawdown"].min()
     bm_max_dd = eq_df["bm_drawdown"].min()
     bm300_max_dd = eq_df["bm300_drawdown"].min()
-    calmar = cagr / abs(max_dd) if abs(max_dd) > 1e-9 else 0.0
+    calmar = cagr / abs(max_dd) if abs(max_dd) > SHARES_ZERO_EPS else 0.0
     avg_pos = eq_df["position_pct"].mean()
 
     closed = waves_df[waves_df["status"] == "CLOSED"] if len(waves_df) > 0 else pd.DataFrame()
@@ -426,7 +449,7 @@ def _compute_metrics(eq_df: pd.DataFrame, waves_df: pd.DataFrame, cash_rate: flo
         avg_loss = closed.loc[~closed["win"], "return_pct"].mean() if (~closed["win"]).any() else 0.0
         gross_profit = closed.loc[closed["return_pct"] > 0, "return_pct"].sum()
         gross_loss = abs(closed.loc[closed["return_pct"] < 0, "return_pct"].sum())
-        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (99.0 if gross_profit > 0 else 0.0)
+        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (NO_LOSS_CAP_RATIO if gross_profit > 0 else 0.0)
         avg_wave_ret = closed["return_pct"].mean()
         avg_hold = closed["hold_days"].mean()
     else:
@@ -458,7 +481,7 @@ def _compute_metrics(eq_df: pd.DataFrame, waves_df: pd.DataFrame, cash_rate: flo
         "avg_wave_ret_pct": round(avg_wave_ret, 2),
         "avg_win_pct": round(avg_win, 2),
         "avg_loss_pct": round(avg_loss, 2),
-        "payoff_ratio": round(abs(avg_win / avg_loss), 2) if avg_loss < -1e-6 else (99.0 if avg_win > 0 else 0.0),
+        "payoff_ratio": round(abs(avg_win / avg_loss), 2) if avg_loss < -1e-6 else (NO_LOSS_CAP_RATIO if avg_win > 0 else 0.0),
         "profit_factor": round(profit_factor, 2),
         "avg_hold_days": round(avg_hold, 1),
     }
@@ -466,19 +489,19 @@ def _compute_metrics(eq_df: pd.DataFrame, waves_df: pd.DataFrame, cash_rate: flo
 
 def compute_monthly_dca_benchmark(
     tracker_df: pd.DataFrame,
-    start_date: str = "2015-04-01",
-    end_date: str = "2026-12-28",
+    start_date: str = DEFAULT_BACKTEST_START_DATE,
+    end_date: str = DEFAULT_BACKTEST_END_DATE,
     price_col: str = "comp_idx",
 ) -> dict:
     """Simulate equal monthly DCA into Three-Board Composite Index (or 510300) for honest benchmark comparison."""
     df = tracker_df[(tracker_df["date"] >= start_date) & (tracker_df["date"] <= end_date)].copy()
     df["ym"] = df["date"].str[:7]
     first_days = df.groupby("ym").first().reset_index()
-    total_invested = len(first_days) * 10000.0
-    total_shares = (10000.0 / (first_days[price_col] * (1 + ETF_COMMISSION_RATE + ETF_SLIPPAGE_RATE))).sum()
+    total_invested = len(first_days) * DCA_MONTHLY_AMOUNT_YUAN
+    total_shares = (DCA_MONTHLY_AMOUNT_YUAN / (first_days[price_col] * (1 + ETF_COMMISSION_RATE + ETF_SLIPPAGE_RATE))).sum()
     final_val = total_shares * df[price_col].iloc[-1]
     total_ret = (final_val / total_invested - 1.0) * 100
-    years = len(df) / 243.0
+    years = len(df) / A_SHARE_TRADING_DAYS_PER_YEAR
     return {
         "months": len(first_days),
         "total_return_on_cost_pct": round(total_ret, 2),

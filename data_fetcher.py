@@ -13,7 +13,23 @@ import pandas as pd
 import requests
 import urllib3.util.connection as urllib3_cn
 
-from config import DATA_DIR, SSE_TRACKED_ETFS, SZSE_BENCHMARK_ETFS
+from config import (
+    CHINA_UTC_OFFSET_HOURS,
+    DATA_DIR,
+    DEFAULT_FETCH_END_DATE,
+    DEFAULT_FETCH_START_DATE,
+    EM_NAV_PAGE_SIZE,
+    HTTP_TIMEOUT_EASTMONEY_SEC,
+    HTTP_TIMEOUT_SSE_SEC,
+    HTTP_TIMEOUT_YAHOO_SEC,
+    SSE_CHECKPOINT_INTERVAL,
+    SSE_DEFAULT_WORKERS,
+    SSE_MAX_RETRIES,
+    SSE_RETRY_BACKOFF_SEC,
+    SSE_TRACKED_ETFS,
+    SZSE_BENCHMARK_ETFS,
+    WAN_TO_YI,
+)
 
 # Force IPv4 to avoid unreachable IPv6 routes on Chinese exchange endpoints
 urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
@@ -21,13 +37,17 @@ urllib3_cn.allowed_gai_family = lambda: socket.AF_INET
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def fetch_yahoo_ohlcv(yf_symbol: str, start_date: str = "2015-01-01", end_date: str = "2026-12-31") -> pd.DataFrame:
+def fetch_yahoo_ohlcv(
+    yf_symbol: str,
+    start_date: str = DEFAULT_FETCH_START_DATE,
+    end_date: str = DEFAULT_FETCH_END_DATE,
+) -> pd.DataFrame:
     """Fetch daily OHLCV + adjusted close from Yahoo Finance."""
     p1 = int(datetime.datetime.strptime(start_date, "%Y-%m-%d").timestamp())
     p2 = int(datetime.datetime.strptime(end_date, "%Y-%m-%d").timestamp())
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yf_symbol}?period1={p1}&period2={p2}&interval=1d"
     headers = {"User-Agent": "Mozilla/5.0"}
-    resp = requests.get(url, headers=headers, timeout=20)
+    resp = requests.get(url, headers=headers, timeout=HTTP_TIMEOUT_YAHOO_SEC)
     resp.raise_for_status()
     payload = resp.json()["chart"]["result"][0]
     ts = payload.get("timestamp", [])
@@ -35,7 +55,7 @@ def fetch_yahoo_ohlcv(yf_symbol: str, start_date: str = "2015-01-01", end_date: 
     adjclose = payload["indicators"].get("adjclose", [{}])[0].get("adjclose", quote["close"])
 
     # Convert timestamps using Asia/Shanghai date so trading dates align with SSE calendar
-    tz_cn = datetime.timezone(datetime.timedelta(hours=8))
+    tz_cn = datetime.timezone(datetime.timedelta(hours=CHINA_UTC_OFFSET_HOURS))
     dates = [datetime.datetime.fromtimestamp(t, tz=tz_cn).strftime("%Y-%m-%d") for t in ts]
 
     df = pd.DataFrame({
@@ -79,8 +99,8 @@ def fetch_eastmoney_nav(code: str, pages: int = 3) -> pd.DataFrame:
     headers = {"Referer": "https://fundf10.eastmoney.com/", "User-Agent": "Mozilla/5.0"}
     rows = []
     for p in range(1, pages + 1):
-        u = f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex={p}&pageSize=50"
-        r = requests.get(u, headers=headers, timeout=15).json()
+        u = f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex={p}&pageSize={EM_NAV_PAGE_SIZE}"
+        r = requests.get(u, headers=headers, timeout=HTTP_TIMEOUT_EASTMONEY_SEC).json()
         for item in r.get("Data", {}).get("LSJZList", []):
             rows.append({
                 "date": item["FSRQ"],
@@ -94,7 +114,7 @@ def fetch_eastmoney_quarterly_scale(code: str) -> pd.DataFrame:
     """Fetch quarterly fund share & AUM table from Eastmoney F10 gmbd."""
     headers = {"Referer": "https://fundf10.eastmoney.com/", "User-Agent": "Mozilla/5.0"}
     u = f"https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=gmbd&code={code}"
-    r = requests.get(u, headers=headers, timeout=15)
+    r = requests.get(u, headers=headers, timeout=HTTP_TIMEOUT_EASTMONEY_SEC)
     r.raise_for_status()
     rows = re.findall(
         r"<tr><td>(\d{4}-\d{2}-\d{2})</td><td[^>]*>([^<]*)</td><td[^>]*>([^<]*)</td>"
@@ -142,9 +162,9 @@ def _fetch_sse_day(date_str: str, tracked_codes: set[str]) -> tuple[str, dict[st
         f"?sqlId=COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L&STAT_DATE={date_str}"
     )
     sess = _get_sse_session()
-    for attempt in range(4):
+    for attempt in range(SSE_MAX_RETRIES):
         try:
-            r = sess.get(url, timeout=12)
+            r = sess.get(url, timeout=HTTP_TIMEOUT_SSE_SEC)
             if r.status_code == 200:
                 data = r.json().get("result", [])
                 out = {}
@@ -156,11 +176,15 @@ def _fetch_sse_day(date_str: str, tracked_codes: set[str]) -> tuple[str, dict[st
                             out[code] = float(vol_str)  # unit: 万份 (10,000 shares)
                 return date_str, out
         except Exception:
-            time.sleep(0.4 * (attempt + 1))
+            time.sleep(SSE_RETRY_BACKOFF_SEC * (attempt + 1))
     return date_str, {}
 
 
-def fetch_sse_daily_shares(trading_dates: list[str], force: bool = False, max_workers: int = 12) -> pd.DataFrame:
+def fetch_sse_daily_shares(
+    trading_dates: list[str],
+    force: bool = False,
+    max_workers: int = SSE_DEFAULT_WORKERS,
+) -> pd.DataFrame:
     """Fetch official daily SSE ETF total shares (in 亿份) for all trading dates with caching."""
     fpath = DATA_DIR / "sse_etf_daily_shares_yi.csv"
     tracked_codes = set(SSE_TRACKED_ETFS.keys())
@@ -190,9 +214,9 @@ def fetch_sse_daily_shares(trading_dates: list[str], force: bool = False, max_wo
                     row = {"date": dt}
                     for c in sorted(tracked_codes):
                         # Convert 万份 -> 亿份 (divide by 10,000)
-                        row[c] = round(vals[c] / 10000.0, 6) if c in vals else np.nan
+                        row[c] = round(vals[c] / WAN_TO_YI, 6) if c in vals else np.nan
                     records.append(row)
-                if completed % 250 == 0 or completed == len(missing_dates):
+                if completed % SSE_CHECKPOINT_INTERVAL == 0 or completed == len(missing_dates):
                     elapsed = time.time() - t0
                     rate = completed / max(elapsed, 0.1)
                     print(f"[SSE SHARES] Progress {completed}/{len(missing_dates)} ({rate:.1f} days/s, {elapsed:.1f}s)")
@@ -224,7 +248,7 @@ def main():
             print(f"[EM QUARTERLY] {code} failed: {e}")
 
     print("\n=== Step 3: Fetching Official SSE Daily ETF Shares (2015-2026) ===")
-    shares_df = fetch_sse_daily_shares(trading_dates, max_workers=12)
+    shares_df = fetch_sse_daily_shares(trading_dates, max_workers=SSE_DEFAULT_WORKERS)
     print(f"\n[DONE] Saved SSE daily shares: {len(shares_df)} days, {shares_df['date'].iloc[0]} -> {shares_df['date'].iloc[-1]}")
     print(shares_df.tail(5).to_string(index=False))
 
