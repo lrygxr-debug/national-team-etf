@@ -13,6 +13,10 @@ from config import (
     DEFAULT_BACKTEST_END_DATE,
     DEFAULT_BACKTEST_START_DATE,
     DUAL_INNOV_ONLY_WEIGHTS,
+    EXIT_SENS_DIP_ACCEL_GRID,
+    EXIT_SENS_NT_SELL_GRID,
+    EXIT_SENS_PARTIAL_TP_GRID,
+    EXIT_SENS_TRAILING_DD_GRID,
     FLOW20_TO_FLOW40_RATIO,
     MB_CHART_DOWNSAMPLE_STEP,
     MODERN_ERA_START_DATE,
@@ -69,6 +73,67 @@ def run_sensitivity_grid(
                 "avg_pos_pct": m["avg_position_pct"],
             })
     return pd.DataFrame(rows)
+
+
+def run_exit_sensitivity_grid(
+    tracker_df: pd.DataFrame,
+    per_etf: dict[str, pd.DataFrame],
+    base_cfg: StrategyConfig,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Audit robustness of empirical exit/risk parameters (partial TP x trailing DD, and NT sell x dip accel)."""
+    tp_rows = []
+    for ptp in EXIT_SENS_PARTIAL_TP_GRID:
+        for tdd in EXIT_SENS_TRAILING_DD_GRID:
+            ptp_lbl = "无分批止盈" if ptp is None else f"+{int(ptp*100)}%"
+            cfg = replace(
+                base_cfg,
+                name=f"ptp={ptp_lbl}_tdd={int(tdd*100)}%",
+                partial_tp_pct=ptp,
+                trailing_stop_dd=tdd,
+            )
+            res = run_backtest(
+                tracker_df, per_etf, cfg, start_date=DEFAULT_BACKTEST_START_DATE, end_date=DEFAULT_BACKTEST_END_DATE
+            )
+            m, m0 = res.metrics, res.metrics_zero_cash
+            tp_rows.append({
+                "partial_tp_pct": ptp_lbl,
+                "trailing_stop_dd": f"{int(tdd*100)}%",
+                "waves": m["n_waves_closed"],
+                "win_rate_pct": m["win_rate_closed_pct"],
+                "total_ret_pct": m["total_return_pct"],
+                "cagr_mmf_pct": m["cagr_pct"],
+                "cagr_0cash_pct": m0["cagr_pct"],
+                "max_dd_pct": m["max_dd_pct"],
+                "sharpe": m["sharpe"],
+                "calmar": m["calmar"],
+            })
+
+    ctrl_rows = []
+    for nts in EXIT_SENS_NT_SELL_GRID:
+        for dip in EXIT_SENS_DIP_ACCEL_GRID:
+            cfg = replace(
+                base_cfg,
+                name=f"nts={int(nts*100)}%_dip={dip*100:.1f}%",
+                nt_sell_flow_20d_pct=nts,
+                dip_accelerate_pct=dip,
+            )
+            res = run_backtest(
+                tracker_df, per_etf, cfg, start_date=DEFAULT_BACKTEST_START_DATE, end_date=DEFAULT_BACKTEST_END_DATE
+            )
+            m, m0 = res.metrics, res.metrics_zero_cash
+            ctrl_rows.append({
+                "nt_sell_flow_20d_pct": f"{int(nts*100)}%",
+                "dip_accelerate_pct": f"{dip*100:.1f}%",
+                "waves": m["n_waves_closed"],
+                "win_rate_pct": m["win_rate_closed_pct"],
+                "total_ret_pct": m["total_return_pct"],
+                "cagr_mmf_pct": m["cagr_pct"],
+                "cagr_0cash_pct": m0["cagr_pct"],
+                "max_dd_pct": m["max_dd_pct"],
+                "sharpe": m["sharpe"],
+                "calmar": m["calmar"],
+            })
+    return pd.DataFrame(tp_rows), pd.DataFrame(ctrl_rows)
 
 
 def run_batch_comparison(
@@ -403,23 +468,46 @@ def main():
     print("\n[科创板上市以来 2021-2026 分批消融]")
     print(batch_6y_df.to_string(index=False))
 
-    # --- 20-param sensitivity grid on Three-Board S1 ---
+    # --- 20-param entry sensitivity grid + 36-param exit/risk sensitivity grids on Three-Board S1 ---
     print("\n" + "=" * 106)
-    print("5. 20组参数敏感性检验 (基于 S1_核心推荐_三板均衡，含双创，2015-2026)")
+    print("5. 20组入场参数敏感性检验 (基于 S1_核心推荐_三板均衡，含双创，2015-2026)")
     print("=" * 106)
     sens_df = run_sensitivity_grid(tracker_df, per_etf, s1_cfg)
     print(sens_df.to_string(index=False))
     print(
-        f"\n[稳健性统计] 20组参数中: 正夏普占比={(sens_df['sharpe']>0).mean()*100:.0f}%, "
+        f"\n[入场稳健性] 20组参数中: 正夏普占比={(sens_df['sharpe']>0).mean()*100:.0f}%, "
         f"胜率中位数={sens_df['win_rate_pct'].median():.1f}%, "
         f"年化(含货基)中位数={sens_df['cagr_mmf_pct'].median():.2f}%, "
         f"年化(0%现金)中位数={sens_df['cagr_0cash_pct'].median():.2f}%, "
         f"最大回撤中位数={sens_df['max_dd_pct'].median():.2f}%"
     )
 
+    print("\n" + "=" * 106)
+    print("5B. 止盈与离场/加仓经验参数敏感性验证 (分批止盈 x 移动回撤 20组 + 减持阈值 x 逢低加速 16组)")
+    print("=" * 106)
+    exit_tp_df, exit_ctrl_df = run_exit_sensitivity_grid(tracker_df, per_etf, s1_cfg)
+    print("[止盈/移动回撤 20组]")
+    print(exit_tp_df.to_string(index=False))
+    print(
+        f"\n[止盈稳健性] 20组参数中: 正夏普占比={(exit_tp_df['sharpe']>0).mean()*100:.0f}%, "
+        f"胜率中位数={exit_tp_df['win_rate_pct'].median():.1f}%, "
+        f"年化(含货基)中位数={exit_tp_df['cagr_mmf_pct'].median():.2f}%, "
+        f"年化区间=[{exit_tp_df['cagr_mmf_pct'].min():.2f}%, {exit_tp_df['cagr_mmf_pct'].max():.2f}%], "
+        f"最大回撤中位数={exit_tp_df['max_dd_pct'].median():.2f}%"
+    )
+    print("\n[国家队减持清仓阈值 x 逢低加速加仓 16组]")
+    print(exit_ctrl_df.to_string(index=False))
+    print(
+        f"\n[离场/加速稳健性] 16组参数中: 正夏普占比={(exit_ctrl_df['sharpe']>0).mean()*100:.0f}%, "
+        f"胜率中位数={exit_ctrl_df['win_rate_pct'].median():.1f}%, "
+        f"年化(含货基)中位数={exit_ctrl_df['cagr_mmf_pct'].median():.2f}%, "
+        f"年化区间=[{exit_ctrl_df['cagr_mmf_pct'].min():.2f}%, {exit_ctrl_df['cagr_mmf_pct'].max():.2f}%], "
+        f"最大回撤中位数={exit_ctrl_df['max_dd_pct'].median():.2f}%"
+    )
+
     # --- Multi-board 12-target PK table (6y & 3y) under unified Three-Board signal ---
     print("\n" + "=" * 106)
-    print("6. 三板横向大PK (在全新三板重权国家队信号下的单标的与组合表现)")
+    print("6. 三板横向大PK (在严格2025年报官方权重三板信号下的单标的与组合表现)")
     print("=" * 106)
     mb6_df, mb3_df, mb_series, sim6_series = run_multi_board_targets(tracker_df, per_etf, s1_cfg, s2_cfg, s6_cfg)
     print("[2021-2026 全6年]")
@@ -436,6 +524,8 @@ def main():
     s5_res.waves_df.to_csv(OUTPUT_DIR / "s5_waves_2015_2026.csv", index=False)
     s6_res.waves_df.to_csv(OUTPUT_DIR / "s6_waves_2015_2026.csv", index=False)
     sens_df.to_csv(OUTPUT_DIR / "sensitivity_grid.csv", index=False)
+    exit_tp_df.to_csv(OUTPUT_DIR / "exit_tp_sensitivity.csv", index=False)
+    exit_ctrl_df.to_csv(OUTPUT_DIR / "exit_ctrl_sensitivity.csv", index=False)
     batch_df.to_csv(OUTPUT_DIR / "batch_ablation.csv", index=False)
     batch_6y_df.to_csv(OUTPUT_DIR / "batch_ablation_6y.csv", index=False)
     val_df.to_csv(OUTPUT_DIR / "huijin_calibration.csv", index=False)
@@ -557,6 +647,8 @@ def main():
         "batchAblation": batch_df.to_dict("records"),
         "batchAblation6y": batch_6y_df.to_dict("records"),
         "sensitivity": sens_df.to_dict("records"),
+        "exitSensTp": exit_tp_df.to_dict("records"),
+        "exitSensCtrl": exit_ctrl_df.to_dict("records"),
         "series": {
             "d": weekly["date"].tolist(),
             "s1": [round(float(x), 4) for x in weekly["s1_nav"].tolist()],

@@ -57,7 +57,6 @@ from config import (
     STAR_IPO_SHARE_RATIO_HIGH,
     STAR_IPO_SHARE_RATIO_LOW,
     STAR_IPO_WINDOW_END_DATE,
-    SZSE_159845_DRIFT_EXPONENT,
     SZSE_BENCHMARK_ETFS,
     SZSE_PROXY_DAILY_RET_CLIP,
     THREE_BOARD_CORE_WEIGHTS,
@@ -121,17 +120,19 @@ def _attach_causal_szse_shares(
     per_etf: dict[str, pd.DataFrame],
     proxy_code: str | None,
 ) -> pd.DataFrame:
-    """Construct strictly causal daily share/AUM/flow series for SZSE Huijin ETFs.
+    """Construct strictly causal daily share/AUM/flow series for SZSE ETFs.
 
     Anchored strictly AFTER quarterly disclosure date (+21 calendar days per CSRC rule) to guarantee
-    zero look-ahead bias, then evolved intra-quarter using the same-board official SSE
-    Huijin proxy's daily share change rate (159915 vs 588080 quarterly flow corr = 0.923).
+    zero look-ahead bias. When a co-moving SSE Huijin proxy is configured (e.g., 159915 -> 588080,
+    quarterly flow corr = 0.923), shares evolve intra-quarter via the proxy's daily share change rate;
+    when `proxy_code` is None (e.g., 159845), shares stay strictly at the lagged quarterly report value
+    with zero synthetic intra-quarter flow.
     """
     qpath = DATA_DIR / "quarterly_scale" / f"{code}.csv"
     edf = edf.copy()
     close_s = edf["close"].ffill().fillna(0.0)
 
-    if not qpath.exists() or proxy_code is None or proxy_code not in per_etf:
+    if not qpath.exists():
         edf["shares_yi"] = 0.0
         edf["delta_shares_yi"] = 0.0
         edf["aum_yi"] = 0.0
@@ -148,11 +149,15 @@ def _attach_causal_szse_shares(
     dt_vals = pd.to_datetime(edf["date"]).values
     dates_str = edf["date"].values
 
-    psh = per_etf[proxy_code]["shares_yi"].ffill()
-    p_dsh = per_etf[proxy_code]["delta_shares_yi"].fillna(0.0)
-    clip_lo, clip_hi = SZSE_PROXY_DAILY_RET_CLIP
-    p_sh_ret = (p_dsh / psh.shift(1).replace(0, np.nan)).fillna(0.0).clip(clip_lo, clip_hi).values
-    cum_fac = np.cumprod(1.0 + p_sh_ret)
+    use_proxy = proxy_code is not None and proxy_code in per_etf
+    if use_proxy:
+        psh = per_etf[proxy_code]["shares_yi"].ffill()
+        p_dsh = per_etf[proxy_code]["delta_shares_yi"].fillna(0.0)
+        clip_lo, clip_hi = SZSE_PROXY_DAILY_RET_CLIP
+        p_sh_ret = (p_dsh / psh.shift(1).replace(0, np.nan)).fillna(0.0).clip(clip_lo, clip_hi).values
+        cum_fac = np.cumprod(1.0 + p_sh_ret)
+    else:
+        cum_fac = np.ones(len(edf), dtype=float)
 
     q_idx = np.searchsorted(dt_vals, qdf["q_dt"].values, side="right") - 1
     pub_idx_arr = np.searchsorted(dt_vals, qdf["pub_dt"].values, side="left")
@@ -174,13 +179,10 @@ def _attach_causal_szse_shares(
             pi += 1
             reanchored = True
         if has_q:
-            if code in HUIJIN_CHINEXT_ETFS and dates_str[i] < HUIJIN_DUAL_INNOV_START_DATE:
+            if (not use_proxy) or (code in HUIJIN_CHINEXT_ETFS and dates_str[i] < HUIJIN_DUAL_INNOV_START_DATE):
                 est_sh = cur_q_sh
             else:
                 ratio = cum_fac[i] / cur_q_fac if cur_q_fac > 0 else 1.0
-                if code == "159845":
-                    # [EMPIRICAL / 待验证] Power-law drift damping for secondary CSI1000 vehicle
-                    ratio = ratio ** SZSE_159845_DRIFT_EXPONENT
                 est_sh = cur_q_sh * ratio
             sh_arr[i] = est_sh
             dsh_arr[i] = (est_sh - sh_arr[i - 1]) if (i > 0 and sh_arr[i - 1] > 0 and not reanchored) else 0.0

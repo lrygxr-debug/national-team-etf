@@ -93,7 +93,7 @@ SSE_TRACKED_ETFS = {
         "board": "科创板",
         "huijin_weight_tier": 1,                # Official Huijin STAR50 flagship!
         "official_huijin_ratio_2025": 0.4195,   # 216.07亿份 (汇金投资22.92% + 汇金资管19.03%)
-        "signal_weight_modern": 0.7500,         # [EMPIRICAL / 待确认] Manual uplift from 0.4195 for 2024-2026 Dual-Innov regime
+        "signal_weight_modern": 0.4195,         # Strict 2025 Annual Report §9.2 official Huijin ratio
     },
     "588000": {
         "name": "华夏科创50ETF",
@@ -129,7 +129,7 @@ SZSE_BENCHMARK_ETFS = {
         "huijin_weight_tier": 1,
         "official_huijin_ratio_2025": 0.8615,   # 137.26亿份
         "signal_weight_modern": 0.8615,
-        "sse_flow_proxy": "512100",
+        "sse_flow_proxy": None,                 # Strictly-lagged quarterly scale only (no proxy extrapolation)
     },
     "159915": {
         "name": "易方达创业板ETF",
@@ -139,7 +139,7 @@ SZSE_BENCHMARK_ETFS = {
         "board": "创业板",
         "huijin_weight_tier": 1,                # Official Huijin #1 ChiNext flagship!
         "official_huijin_ratio_2025": 0.5403,   # 170.20亿份 (汇金投资36.07% + 汇金资管17.96%)
-        "signal_weight_modern": 0.7500,         # [EMPIRICAL / 待确认] Manual uplift from 0.5403 for 2024-2026 Dual-Innov regime
+        "signal_weight_modern": 0.5403,         # Strict 2025 Annual Report §9.2 official Huijin ratio
         "sse_flow_proxy": "588080",             # Quarterly flow corr = 0.923 (both E Fund Huijin Dual-Innov!)
     },
     "159952": {
@@ -150,7 +150,7 @@ SZSE_BENCHMARK_ETFS = {
         "board": "创业板",
         "huijin_weight_tier": 2,
         "official_huijin_ratio_2025": 0.1628,   # 11.51亿份
-        "signal_weight_modern": 0.4000,         # [EMPIRICAL / 待确认] Manual uplift from 0.1628
+        "signal_weight_modern": 0.1628,         # Strict 2025 Annual Report §9.2 official Huijin ratio
         "sse_flow_proxy": "588080",
     },
     "159977": {
@@ -161,7 +161,7 @@ SZSE_BENCHMARK_ETFS = {
         "board": "创业板",
         "huijin_weight_tier": 2,
         "official_huijin_ratio_2025": 0.0894,   # 4.62亿份 (doubled in 2025H2)
-        "signal_weight_modern": 0.2500,         # [EMPIRICAL / 待确认] Manual uplift from 0.0894
+        "signal_weight_modern": 0.0894,         # Strict 2025 Annual Report §9.2 official Huijin ratio
         "sse_flow_proxy": "588080",
     },
     "159949": {
@@ -233,10 +233,7 @@ ETF_SLIPPAGE_RATE = 0.0003     # 0.03% 冲击/滑点成本
 RISK_FREE_RATE = 0.02          # 2.0% 年化无风险利率 (货币基金/国债逆回购)
 
 # --- Trading Calendar, Units & Regulatory Disclosure Constants ---
-A_SHARE_TRADING_DAYS_PER_YEAR = 243.0  # SSE/SZSE historical average (~242-244 trading days/yr)
-# TODO(user-decision): backtester.py currently compounds idle cash on 252 trading days (US convention)
-# while annualizing CAGR/Vol on 243 A-share days (~0.07%/yr difference). Preserved for zero-drift refactor.
-MMF_COMPOUNDING_DAYS = 252.0
+A_SHARE_TRADING_DAYS_PER_YEAR = 243.0  # SSE/SZSE historical average (~242-244 trading days/yr); unified across CAGR, Vol & idle-cash compounding
 WAN_TO_YI = 10_000.0           # Unit conversion: 万份 -> 亿份
 YUAN_TO_YI = 1e8               # Unit conversion: 元 -> 亿元
 CHINA_UTC_OFFSET_HOURS = 8     # Asia/Shanghai (UTC+8)
@@ -287,9 +284,8 @@ SNAPBACK_RATIO_HIGH = 1.8
 SNAPBACK_RATIO_LOW = 0.55
 SNAPBACK_REVERT_TOL = 0.15
 
-# [EMPIRICAL] Causal SZSE proxy daily share-return clip and secondary CSI1000 drift damping
+# [EMPIRICAL] Causal SZSE proxy daily share-return clip (applies to 159919/159915/159952/159977; 159845 uses quarterly scale directly)
 SZSE_PROXY_DAILY_RET_CLIP = (-0.15, 0.25)
-SZSE_159845_DRIFT_EXPONENT = 0.55  # [EMPIRICAL / 待验证] Power-law damping for 159845 vs 512100
 
 # --- Signal & Indicator Windows ---
 ROLLING_FLOW_WINDOWS = (5, 10, 20, 40, 60, 120)  # 1w, 2w, 1m, 2m, 3m, 6m trading-day windows
@@ -298,9 +294,9 @@ ZSCORE_WINDOW_DAYS = 250         # ~1 trading year trailing window
 ZSCORE_MIN_PERIODS = 60          # ~1 trading quarter minimum observations
 
 # --- Three-Board National Team Holdings State-Space Estimator Parameters ---
-# [EMPIRICAL / IN-SAMPLE CALIBRATED — 待验证]: Hand-calibrated to align daily estimated holdings with the
-# 8 official Huijin checkpoints (2023-12 to 2026-12). Used ONLY for holdings visualization/reporting;
-# trading signals use weighted AUM & daily flow directly without depending on these coefficients.
+# [EMPIRICAL / IN-SAMPLE CALIBRATED — 仅作持仓展示，不参与交易信号]: Hand-calibrated to align daily
+# estimated holdings with the 8 official Huijin checkpoints (2023-12 to 2026-12). Trading triggers
+# depend ONLY on strict 2025AR-weighted AUM & daily flow, NOT on these coefficients.
 HOLDINGS_MODEL_PARAMS = {
     "init_main_yi": 200.0,
     "pre_surge_flow_pct": 0.010,
@@ -347,6 +343,10 @@ MIN_ANNUALIZE_YEARS = 0.1
 SENSITIVITY_FLOW40_GRID = (0.10, 0.12, 0.15, 0.18, 0.22)
 SENSITIVITY_DD_GRID = (-0.10, -0.12, -0.14, -0.18)
 FLOW20_TO_FLOW40_RATIO = 0.67   # Matches S1 default ratio 0.10 / 0.15 = 0.667
+EXIT_SENS_PARTIAL_TP_GRID = (None, 0.20, 0.25, 0.30, 0.35)
+EXIT_SENS_TRAILING_DD_GRID = (-0.08, -0.10, -0.12, -0.15)
+EXIT_SENS_NT_SELL_GRID = (-0.05, -0.08, -0.10, -0.12)
+EXIT_SENS_DIP_ACCEL_GRID = (-0.030, -0.045, -0.060, -0.080)
 BATCH_ABLATION_SCHEDULE = ((1, 1), (2, 10), (3, 10), (4, 10), (5, 8))
 WEEKLY_DOWNSAMPLE_STEP = 5      # ~1 trading week per point for dashboard canvas rendering
 MB_CHART_DOWNSAMPLE_STEP = 12   # ~2.5 weeks per point for multi-board 6y chart

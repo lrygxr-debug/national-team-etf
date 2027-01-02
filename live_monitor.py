@@ -62,7 +62,7 @@ def main():
     q4_main = mb_df[mb_df["board"].str.startswith("主板")]["flow_q4_yi"].sum()
 
     print("=" * 92)
-    print(f"  国家队全市场三板宽基ETF跟随交易系统 (主板+科创+创业重权统一版) — 实时报告 ({latest['date']})")
+    print(f"  国家队全市场三板宽基ETF跟随交易系统 (严格2025年报官方权重版) — 实时报告 ({latest['date']})")
     print("=" * 92)
     print(
         f"  [国家队估算持仓(含双创)] 总持仓: {latest['est_nt_holdings_yi']:,.1f} 亿元 | "
@@ -74,13 +74,14 @@ def main():
         f"    · 双创国家队持仓合计: {latest['est_nt_dual_yi']:,.1f} 亿元 "
         f"(占国家队持仓权重 {latest['nt_dual_weight_pct']:.1f}%，较2025年底 {dual_w_2025:.1f}% 跃升 {dual_w_mult:.1f} 倍)"
     )
+    print("    · 口径说明: 估算持仓基于8个官方披露锚点校准，仅用于持仓展示，不参与交易信号计算")
     print(f"  [全市场15只旗舰总规模] {total_15_aum:,.1f} 亿元 (2026Q4净流入 {q4_main+q4_star+q4_chinext:+,.1f} 亿，双创占 {(star_aum+chinext_aum)/total_15_aum*100:.1f}%)")
     print(f"    · 主板 (9只旗舰)  : {main_aum:8,.1f} 亿 ({main_aum/total_15_aum*100:4.1f}%) | Q4净流入: {q4_main:+8,.1f} 亿")
     print(f"    · 科创板 (2只50)  : {star_aum:8,.1f} 亿 ({star_aum/total_15_aum*100:4.1f}%) | Q4净流入: {q4_star:+8,.1f} 亿 (汇金588080近40日: {latest['star_huijin_flow_40d_yi']:+,.1f}亿)")
     print(f"    · 创业板 (4只旗舰): {chinext_aum:8,.1f} 亿 ({chinext_aum/total_15_aum*100:4.1f}%) | Q4净流入: {q4_chinext:+8,.1f} 亿 (汇金三只近40日: {latest['chinext_huijin_flow_40d_yi']:+,.1f}亿)")
     print("-" * 92)
     print(
-        f"  [三板重权主力信号]  近20日: {latest['flow_20d_yi']:+,.1f}亿 ({latest['flow_20d_pct']*100:+.1f}%) | "
+        f"  [三板官方权重信号]  近20日: {latest['flow_20d_yi']:+,.1f}亿 ({latest['flow_20d_pct']*100:+.1f}%) | "
         f"近40日: {latest['flow_40d_yi']:+,.1f}亿 ({latest['flow_40d_pct']*100:+.1f}%) | "
         f"三板广度: {int(latest['breadth_buy_20d'])}/{int(latest['active_signal_channels'])}"
     )
@@ -89,7 +90,7 @@ def main():
         f"510300: {latest['p510300_close']:.3f} | 588080: {per_etf['588080']['close'].iloc[-1]:.3f} | 159915: {per_etf['159915']['close'].iloc[-1]:.3f}"
     )
     print("-" * 92)
-    print("  [15只三板旗舰宽基ETF实时明细 (附2025年报官方汇金占比 & 模型信号权重)]")
+    print("  [15只三板旗舰宽基ETF实时明细 (严格采用2025年报§9.2官方汇金占比作为信号权重)]")
     for _, r in mb_df.iterrows():
         f20_s = f"{r['flow_20d_yi']:+7.1f}亿" if r["flow_20d_yi"] == r["flow_20d_yi"] else "    N/A"
         fq4_s = f"{r['flow_q4_yi']:+7.1f}亿" if r["flow_q4_yi"] == r["flow_q4_yi"] else "    N/A"

@@ -47,10 +47,9 @@ class StrategyConfig:
     batch_interval_days: int = 10           # [EMPIRICAL] Trading days (~2 weeks) between scheduled batches
     dip_accelerate_pct: float = -0.045      # [EMPIRICAL] Deploy next batch early if Three-Board Composite dips -4.5%
     require_nt_not_selling_for_batch: bool = True
-    # [EMPIRICAL / 待确认 — 非规模无关绝对值!]: -30亿 was ~6% of Core7 AUM in 2015 vs ~0.3% in 2026;
-    # preserved here for zero-drift refactor and flagged for user confirmation to replace with % of AUM.
-    flow_pause_10d_yi: float = -30.0        # Pause staggered buying if 10d flow < -30亿 RMB
-    flow_pause_20d_pct: float = -0.02       # AND 20d flow < -2% of AUM
+    # Scale-invariant pause guard: pause staggered buying if short-term outflow exceeds -2% on both 10d and 20d windows
+    flow_pause_10d_pct: float = -0.02       # [EMPIRICAL] Pause staggered buying if 10d flow < -2% of AUM
+    flow_pause_20d_pct: float = -0.02       # [EMPIRICAL] AND 20d flow < -2% of AUM
 
     # --- Exit / Take-Profit / Risk Control Rules ---
     nt_sell_flow_20d_pct: float = -0.08     # [EMPIRICAL] Exit when 20d Three-Board outflow <= -8%
@@ -89,6 +88,10 @@ class StrategyConfig:
             raise ValueError(f"min_dd_250d must be <= 0, got {self.min_dd_250d}")
         if self.dip_accelerate_pct > 0.0:
             raise ValueError(f"dip_accelerate_pct must be <= 0, got {self.dip_accelerate_pct}")
+        if self.flow_pause_10d_pct > 0.0:
+            raise ValueError(f"flow_pause_10d_pct must be <= 0, got {self.flow_pause_10d_pct}")
+        if self.flow_pause_20d_pct > 0.0:
+            raise ValueError(f"flow_pause_20d_pct must be <= 0, got {self.flow_pause_20d_pct}")
         if not (0.0 < self.partial_tp_sell_frac <= 1.0):
             raise ValueError(f"partial_tp_sell_frac must be in (0, 1], got {self.partial_tp_sell_frac}")
         if self.hard_stop_min_batches < 1:
@@ -139,7 +142,7 @@ def compute_regime_signals(tracker_df: pd.DataFrame, cfg: StrategyConfig) -> pd.
     df["nt_sell_trigger"] = nt_sell
 
     df["nt_flow_pause"] = (
-        (df["flow_10d_yi"] < cfg.flow_pause_10d_yi) & (df["flow_20d_pct"] < cfg.flow_pause_20d_pct)
+        (df["flow_10d_pct"] < cfg.flow_pause_10d_pct) & (df["flow_20d_pct"] < cfg.flow_pause_20d_pct)
     ).fillna(False)
     return df
 

@@ -28,7 +28,6 @@ from config import (
     MIN_ORDER_ALLOC_YUAN,
     MIN_TRANCHE_ALLOC_YUAN,
     MISSING_FLOW_SENTINEL,
-    MMF_COMPOUNDING_DAYS,
     NO_LOSS_CAP_RATIO,
     RISK_FREE_RATE,
     SHARES_ZERO_EPS,
@@ -116,7 +115,7 @@ def run_backtest(
 
     cost_rate = ETF_COMMISSION_RATE + ETF_SLIPPAGE_RATE
     cash_rate = cfg.idle_cash_annual_rate if idle_cash_rate_override is None else idle_cash_rate_override
-    daily_cash_factor = (1.0 + cash_rate) ** (1.0 / MMF_COMPOUNDING_DAYS)
+    daily_cash_factor = (1.0 + cash_rate) ** (1.0 / A_SHARE_TRADING_DAYS_PER_YEAR)
 
     cash = initial_capital
     holdings: dict[str, float] = {}

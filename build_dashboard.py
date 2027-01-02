@@ -539,6 +539,7 @@ def build_html(payload: dict, for_artifact: bool = False) -> str:
         <div class="chart-wrap" style="margin-top:8px;">
           <canvas id="cv-flow" height="120"></canvas>
         </div>
+        <div class="muted" style="font-size:11.5px;margin-top:8px;">口径说明：三板持仓估算基于 8 个官方披露锚点校准，仅用于持仓展示，不参与交易信号；买卖信号严格按 2025 年报 §9.2 官方汇金占比加权。</div>
       </div>
 
       <!-- Filterable & Sortable 15-ETF Visual Table -->
@@ -615,7 +616,7 @@ def build_html(payload: dict, for_artifact: bool = False) -> str:
       </div>
     </section>
 
-    <!-- TAB 4: VERIFY (Batch Ablation + 20-Cell Heatmap + Sortable Leaderboard) -->
+    <!-- TAB 4: VERIFY (Batch Ablation + 56-Cell Heatmap + Sortable Leaderboard) -->
     <section id="panel-verify" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:16px;">
       <div class="grid-2">
         <!-- Batch Ablation -->
@@ -641,15 +642,22 @@ def build_html(payload: dict, for_artifact: bool = False) -> str:
           </div>
         </div>
 
-        <!-- 20-Cell Parameter Sensitivity Heatmap -->
+        <!-- 56-Cell Parameter Sensitivity Heatmap (Entry 20 / TP 20 / Exit-Ctrl 16) -->
         <div class="card">
           <div class="card-head">
-            <span class="card-title">20 组参数稳健热力图</span>
-            <div class="seg">
-              <button class="seg-btn hm-m" data-m="win_rate_pct" aria-pressed="true">胜率</button>
-              <button class="seg-btn hm-m" data-m="cagr_mmf_pct" aria-pressed="false">年化</button>
-              <button class="seg-btn hm-m" data-m="max_dd_pct" aria-pressed="false">回撤</button>
-              <button class="seg-btn hm-m" data-m="sharpe" aria-pressed="false">夏普</button>
+            <span class="card-title">参数稳健热力图</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <div class="seg">
+                <button class="seg-btn hm-g" data-g="entry" aria-pressed="true">入场20</button>
+                <button class="seg-btn hm-g" data-g="tp" aria-pressed="false">止盈20</button>
+                <button class="seg-btn hm-g" data-g="ctrl" aria-pressed="false">离场16</button>
+              </div>
+              <div class="seg">
+                <button class="seg-btn hm-m" data-m="win_rate_pct" aria-pressed="true">胜率</button>
+                <button class="seg-btn hm-m" data-m="cagr_mmf_pct" aria-pressed="false">年化</button>
+                <button class="seg-btn hm-m" data-m="max_dd_pct" aria-pressed="false">回撤</button>
+                <button class="seg-btn hm-m" data-m="sharpe" aria-pressed="false">夏普</button>
+              </div>
             </div>
           </div>
           <div id="hm-wrap"></div>
@@ -778,6 +786,7 @@ const S = {{
   waveHi: -1,
   batchPeriod: "12y",
   batchHi: -1,
+  hmGrid: "entry",
   hmMetric: "win_rate_pct",
   hmHoverKey: "15%|-12%",
   stratSort: {{ col: null, asc: false }},
@@ -1408,20 +1417,46 @@ function renderBatch() {{
 }}
 
 function renderHeatmap() {{
-  const m = S.hmMetric, f40s = ["10%","12%","15%","18%","22%"], dds = ["-10%","-12%","-14%","-18%"];
-  const map = {{}}; DATA.sensitivity.forEach(r => {{ map[r.flow_40d_pct + "|" + r.min_dd_250d] = r; }});
-  const vals = DATA.sensitivity.map(r => r[m]);
+  const m = S.hmMetric;
+  const specs = {{
+    entry: {{
+      rows: DATA.sensitivity || [],
+      rKey: "flow_40d_pct", cKey: "min_dd_250d",
+      rVals: ["10%","12%","15%","18%","22%"], cVals: ["-10%","-12%","-14%","-18%"],
+      rFmt: v => "≥" + v, cFmt: v => "≤" + v, core: "15%|-12%",
+      lbl: r => `入场 ≥${{r.flow_40d_pct}} / 回撤 ≤${{r.min_dd_250d}}`,
+    }},
+    tp: {{
+      rows: DATA.exitSensTp || [],
+      rKey: "partial_tp_pct", cKey: "trailing_stop_dd",
+      rVals: ["无分批止盈","+20%","+25%","+30%","+35%"], cVals: ["-8%","-10%","-12%","-15%"],
+      rFmt: v => v === "无分批止盈" ? "无止盈" : v, cFmt: v => v, core: "+25%|-12%",
+      lbl: r => `止盈 ${{r.partial_tp_pct}} / 移动回撤 ${{r.trailing_stop_dd}}`,
+    }},
+    ctrl: {{
+      rows: DATA.exitSensCtrl || [],
+      rKey: "nt_sell_flow_20d_pct", cKey: "dip_accelerate_pct",
+      rVals: ["-5%","-8%","-10%","-12%"], cVals: ["-3.0%","-4.5%","-6.0%","-8.0%"],
+      rFmt: v => "卖" + v, cFmt: v => "加" + v, core: "-8%|-4.5%",
+      lbl: r => `减持 ≤${{r.nt_sell_flow_20d_pct}} / 逢低加速 ${{r.dip_accelerate_pct}}`,
+    }},
+  }};
+  const sp = specs[S.hmGrid] || specs.entry;
+  const map = {{}}; sp.rows.forEach(r => {{ map[r[sp.rKey] + "|" + r[sp.cKey]] = r; }});
+  const vals = sp.rows.map(r => r[m]);
   const vmin = Math.min(...vals), vmax = Math.max(...vals);
 
-  let html = `<div class="hm-grid"><div></div>` + dds.map(d => `<div class="hm-head mono">≤${{d}}</div>`).join("");
-  for (const f of f40s) {{
-    html += `<div class="hm-row-lbl mono">≥${{f}}</div>`;
-    for (const d of dds) {{
-      const k = f + "|" + d, r = map[k], v = r[m];
+  let html = `<div class="hm-grid"><div></div>` + sp.cVals.map(c => `<div class="hm-head mono">${{sp.cFmt(c)}}</div>`).join("");
+  for (const rv of sp.rVals) {{
+    html += `<div class="hm-row-lbl mono">${{sp.rFmt(rv)}}</div>`;
+    for (const cv of sp.cVals) {{
+      const k = rv + "|" + cv, r = map[k];
+      if (!r) {{ html += `<div></div>`; continue; }}
+      const v = r[m];
       const norm = vmax === vmin ? 0.5 : (v - vmin) / (vmax - vmin);
       const pct = Math.round(12 + norm * 32);
       const disp = m === "sharpe" ? v.toFixed(2) : (m === "cagr_mmf_pct" ? "+" + v.toFixed(1) + "%" : v.toFixed(1) + "%");
-      html += `<div class="hm-cell mono ${{k === "15%|-12%" ? "core" : ""}}" data-hk="${{k}}" style="background:color-mix(in srgb, var(--pos) ${{pct}}%, var(--surface-2));">
+      html += `<div class="hm-cell mono ${{k === sp.core ? "core" : ""}}" data-hk="${{k}}" style="background:color-mix(in srgb, var(--pos) ${{pct}}%, var(--surface-2));">
         <div style="font-weight:700;font-size:12px;">${{disp}}</div>
         <div class="muted" style="font-size:11px;">${{r.waves}}波</div>
       </div>`;
@@ -1431,14 +1466,16 @@ function renderHeatmap() {{
   $("hm-wrap").innerHTML = html;
 
   const updateDetail = k => {{
-    const r = map[k] || map["15%|-12%"];
+    const r = map[k] || map[sp.core];
+    if (!r) return;
     $("hm-detail").innerHTML = `
-      <span>参数 <strong>≥${{r.flow_40d_pct}} / ≤${{r.min_dd_250d}}</strong></span>
+      <span><strong>${{sp.lbl(r)}}</strong></span>
       <span>胜率 <strong class="pos">${{r.win_rate_pct.toFixed(1)}}%</strong></span>
       <span>年化 <strong class="accent">+${{r.cagr_mmf_pct.toFixed(2)}}%</strong></span>
       <span>回撤 <strong>${{r.max_dd_pct.toFixed(1)}}%</strong></span>
       <span>夏普 <strong>${{r.sharpe.toFixed(2)}}</strong></span>`;
   }};
+  if (!map[S.hmHoverKey]) S.hmHoverKey = sp.core;
   updateDetail(S.hmHoverKey);
   $("hm-wrap").querySelectorAll(".hm-cell").forEach(el => {{
     el.addEventListener("mouseenter", () => {{ S.hmHoverKey = el.dataset.hk; updateDetail(S.hmHoverKey); }});
@@ -1598,7 +1635,12 @@ document.querySelectorAll(".w-sel").forEach(b => b.addEventListener("click", () 
   renderWaves();
 }}));
 
-// Verify heatmap metric & strategy sort
+// Verify heatmap grid, metric & strategy sort
+document.querySelectorAll(".hm-g").forEach(b => b.addEventListener("click", () => {{
+  S.hmGrid = b.dataset.g; S.hmHoverKey = "";
+  document.querySelectorAll(".hm-g").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+  renderHeatmap();
+}}));
 document.querySelectorAll(".hm-m").forEach(b => b.addEventListener("click", () => {{
   S.hmMetric = b.dataset.m;
   document.querySelectorAll(".hm-m").forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
